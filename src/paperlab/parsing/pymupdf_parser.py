@@ -6,13 +6,22 @@ from uuid import uuid4
 
 from paperlab.parsing.canonical import CanonicalPaper, CanonicalSection
 
+MAX_HEADING_LENGTH = 200
+
 SECTION_RE = re.compile(
-    r"^(\d*\.?\d*\s+"
+    r"^(?:\d+(?:\.\d+)?\.?\s+"
     r"(?:Abstract|Introduction|Background|Method|Related\s+Work|Conclusion|"
     r"Discussion|Appendix|References|Acknowledgment|Preliminaries|Experiments|Results)|"
     r"Appendix\s+[A-Z])",
     re.IGNORECASE,
 )
+
+
+def _is_section_heading(text: str) -> bool:
+    stripped = text.strip()
+    if not stripped or len(stripped) > MAX_HEADING_LENGTH:
+        return False
+    return bool(SECTION_RE.match(stripped))
 
 
 def parse_pdf(pdf_path: Path | str) -> CanonicalPaper:
@@ -70,7 +79,7 @@ def _extract_abstract(elements: list[str]) -> str:
         if re.match(r"^abstract$", text.strip(), re.IGNORECASE):
             parts: list[str] = []
             for next_text in elements[index + 1 :]:
-                if SECTION_RE.match(next_text.strip()):
+                if _is_section_heading(next_text):
                     break
                 parts.append(next_text)
             return " ".join(parts).strip()
@@ -95,7 +104,7 @@ def _split_sections(elements: list[str]) -> list[CanonicalSection]:
 
     order = 1
     for text in elements:
-        if SECTION_RE.match(text.strip()):
+        if _is_section_heading(text):
             flush(current_name, current_lines, order)
             if current_lines:
                 order += 1
