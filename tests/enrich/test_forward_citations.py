@@ -469,8 +469,10 @@ def test_track_forward_citations_records_failed_task_run(monkeypatch):
             lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("api boom")),
         )
 
-        citing_ids = citations_forward_cmd(project_root, paper_ids=[paper_id])
-        assert citing_ids == []
+        result = citations_forward_cmd(project_root, paper_ids=[paper_id])
+        assert result.completed == []
+        assert result.failed == [paper_id]
+        assert result.citing_ids == []
 
         with sqlite3.connect(db_path) as conn:
             row = conn.execute(
@@ -559,6 +561,94 @@ def test_track_forward_citations_falls_back_to_s2_when_openalex_fetch_fails(monk
         citing_ids = track_forward_citations(project_root, paper_id)
 
         assert len(citing_ids) == 1
+        with sqlite3.connect(db_path) as conn:
+            status = conn.execute("SELECT citation_status FROM papers WHERE id = ?", (paper_id,)).fetchone()[0]
+        assert status == "done"
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_track_forward_citations_marks_failed_when_all_providers_raise(monkeypatch):
+    import pytest
+
+    from paperlab.enrich.forward_citations import CitationProviderError, select_papers_for_citations
+
+    project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    project_root.mkdir(parents=True, exist_ok=True)
+    _write_project_files(project_root)
+
+    try:
+        from paperlab.cli.init_cmd import init_project
+
+        db_path = init_project(project_root)
+        now = "2026-04-10T00:00:00+00:00"
+        with sqlite3.connect(db_path) as conn:
+            cursor = conn.execute(
+                "INSERT INTO papers (paper_uid, canonical_title, openalex_id, s2_paper_id, parse_status, enrich_status, summary_status, qa_status, graph_status, citation_status, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, 'done', 'pending', 'pending', 'pending', 'pending', 'pending', ?, ?)",
+                (f"paper-{uuid4()}", "Outage Seed", "W-outage", "S2-outage", now, now),
+            )
+            paper_id = cursor.lastrowid
+            conn.commit()
+
+        monkeypatch.setattr(
+            "paperlab.enrich.forward_citations._resolve",
+            lambda *args, **kwargs: None,
+        )
+        monkeypatch.setattr(
+            "paperlab.enrich.forward_citations.openalex.get_forward_citations",
+            lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("openalex timeout")),
+        )
+        monkeypatch.setattr(
+            "paperlab.enrich.forward_citations.s2.get_forward_citations",
+            lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("s2 timeout")),
+        )
+
+        with pytest.raises(CitationProviderError, match="openalex"):
+            track_forward_citations(project_root, paper_id)
+
+        with sqlite3.connect(db_path) as conn:
+            status = conn.execute("SELECT citation_status FROM papers WHERE id = ?", (paper_id,)).fetchone()[0]
+            task_status = conn.execute(
+                "SELECT status FROM task_runs WHERE task_name = 'citations' AND target_id = ? ORDER BY id DESC LIMIT 1",
+                (str(paper_id),),
+            ).fetchone()[0]
+
+        assert status == "failed"
+        assert task_status == "failed"
+        assert paper_id in select_papers_for_citations(db_path)
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_track_forward_citations_marks_done_when_provider_returns_zero_citations(monkeypatch):
+    project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    project_root.mkdir(parents=True, exist_ok=True)
+    _write_project_files(project_root)
+
+    try:
+        from paperlab.cli.init_cmd import init_project
+
+        db_path = init_project(project_root)
+        now = "2026-04-10T00:00:00+00:00"
+        with sqlite3.connect(db_path) as conn:
+            cursor = conn.execute(
+                "INSERT INTO papers (paper_uid, canonical_title, openalex_id, parse_status, enrich_status, summary_status, qa_status, graph_status, citation_status, created_at, updated_at) "
+                "VALUES (?, ?, ?, 'done', 'pending', 'pending', 'pending', 'pending', 'pending', ?, ?)",
+                (f"paper-{uuid4()}", "Zero Citations Seed", "W-zero", now, now),
+            )
+            paper_id = cursor.lastrowid
+            conn.commit()
+
+        monkeypatch.setattr("paperlab.enrich.forward_citations._resolve", lambda *args, **kwargs: None)
+        monkeypatch.setattr("paperlab.enrich.forward_citations.openalex.get_forward_citations", lambda *args, **kwargs: [])
+
+        citing_ids = track_forward_citations(project_root, paper_id)
+
+        assert citing_ids == []
+        with sqlite3.connect(db_path) as conn:
+            status = conn.execute("SELECT citation_status FROM papers WHERE id = ?", (paper_id,)).fetchone()[0]
+        assert status == "done"
     finally:
         shutil.rmtree(project_root, ignore_errors=True)
 

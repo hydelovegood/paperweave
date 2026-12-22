@@ -9,6 +9,7 @@ from pathlib import Path
 import requests
 from openai import APIConnectionError, APIError, APITimeoutError
 
+from paperlab.cli.results import BatchResult
 from paperlab.config import load_settings
 from paperlab.llm.summary import select_papers_for_summary, summarize_paper
 from paperlab.storage.db import db_connection
@@ -35,7 +36,7 @@ def summarize_path(
     force: bool = False,
     fail_fast: bool = False,
     concurrency: int = 1,
-) -> list[int]:
+) -> BatchResult:
     root = Path(project_root).expanduser().resolve()
     settings = load_settings(root)
     db_path = (root / settings.database.path).resolve()
@@ -52,19 +53,24 @@ def summarize_path(
         _mark_pending(db_path, target_ids)
     if not target_ids:
         log.info("No papers to summarize.")
-        return []
+        return BatchResult()
 
     if concurrency > 1:
         with ThreadPoolExecutor(max_workers=concurrency) as pool:
-            results = pool.map(lambda pid: _try_summarize(root, pid, fail_fast), target_ids)
-        return [pid for pid in results if pid is not None]
+            results = list(pool.map(lambda pid: (pid, _try_summarize(root, pid, fail_fast)), target_ids))
+        completed = [pid for pid, done in results if done is not None]
+        failed = [pid for pid, done in results if done is None]
+        return BatchResult(completed=completed, failed=failed)
 
-    completed = []
+    completed: list[int] = []
+    failed: list[int] = []
     for pid in target_ids:
         done = _try_summarize(root, pid, fail_fast)
         if done is not None:
             completed.append(done)
-    return completed
+        else:
+            failed.append(pid)
+    return BatchResult(completed=completed, failed=failed)
 
 
 def _try_summarize(root: Path, pid: int, fail_fast: bool) -> int | None:

@@ -129,3 +129,29 @@ def test_init_project_bootstraps_production_ready_prompts() -> None:
         assert '"methodological"' in biomed_qa_system
     finally:
         shutil.rmtree(tmp_root, ignore_errors=True)
+
+
+def test_db_connection_rejects_missing_and_uninitialized_db_without_creating_file() -> None:
+    import pytest
+
+    from paperlab.storage.db import DatabaseNotInitializedError, db_connection
+
+    tmp_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    tmp_root.mkdir(parents=True, exist_ok=True)
+
+    try:
+        missing_db = tmp_root / "db" / "papers.db"
+        with (
+            pytest.raises(DatabaseNotInitializedError, match="Database not initialized"),
+            db_connection(missing_db),
+        ):
+            pass
+        assert not missing_db.exists()
+
+        # Empty SQLite file without the papers table
+        empty_db = tmp_root / "empty.db"
+        sqlite3.connect(empty_db).close()
+        with pytest.raises(DatabaseNotInitializedError, match="papers"), db_connection(empty_db):
+            pass
+    finally:
+        shutil.rmtree(tmp_root, ignore_errors=True)

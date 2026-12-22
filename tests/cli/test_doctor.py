@@ -122,3 +122,90 @@ def test_doctor_reports_missing_prompts_without_crashing(monkeypatch):
         assert report["database"] is False
     finally:
         shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_doctor_cli_exits_0_when_healthy(monkeypatch, caplog):
+    from click.testing import CliRunner
+
+    from paperlab.cli.init_cmd import init_project
+    from paperlab.cli.main import cli
+
+    project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    project_root.mkdir(parents=True, exist_ok=True)
+    caplog.set_level("INFO")
+
+    try:
+        init_project(project_root)
+        monkeypatch.setattr(
+            "paperlab.cli.doctor_cmd._dependency_status",
+            lambda: {"openai": True, "requests": True, "fitz": True, "deepxiv_sdk": True},
+        )
+        runner = CliRunner()
+        result = runner.invoke(cli, ["doctor", str(project_root)])
+
+        assert result.exit_code == 0
+        assert "config: True" in caplog.text
+        assert "database: True" in caplog.text
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_doctor_cli_exits_1_and_prints_report_on_failures(monkeypatch, caplog):
+    from click.testing import CliRunner
+
+    from paperlab.cli.init_cmd import init_project
+    from paperlab.cli.main import cli
+
+    project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    project_root.mkdir(parents=True, exist_ok=True)
+    runner = CliRunner()
+    caplog.set_level("INFO")
+
+    try:
+        # 1. Missing config
+        monkeypatch.setattr(
+            "paperlab.cli.doctor_cmd._dependency_status",
+            lambda: {"openai": True, "requests": True, "fitz": True, "deepxiv_sdk": True},
+        )
+        res_missing_cfg = runner.invoke(cli, ["doctor", str(project_root)])
+        assert res_missing_cfg.exit_code == 1
+        assert "config: False" in caplog.text
+        assert "database: False" in caplog.text
+
+        # 2. Initialized project, but missing dependency
+        init_project(project_root)
+        caplog.clear()
+        monkeypatch.setattr(
+            "paperlab.cli.doctor_cmd._dependency_status",
+            lambda: {"openai": True, "requests": False, "fitz": True, "deepxiv_sdk": True},
+        )
+        res_missing_dep = runner.invoke(cli, ["doctor", str(project_root)])
+        assert res_missing_dep.exit_code == 1
+        assert "'requests': False" in caplog.text
+
+        # 3. Failed --check-llm still prints full report and exits 1
+        caplog.clear()
+        monkeypatch.setattr(
+            "paperlab.cli.doctor_cmd._dependency_status",
+            lambda: {"openai": True, "requests": True, "fitz": True, "deepxiv_sdk": True},
+        )
+        monkeypatch.setattr(
+            "paperlab.llm.client.call_llm",
+            lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("api unreachable")),
+        )
+        res_bad_llm = runner.invoke(cli, ["doctor", str(project_root), "--check-llm"])
+        assert res_bad_llm.exit_code == 1
+        assert "config: True" in caplog.text
+        assert "api unreachable" in caplog.text
+
+        # 4. Passing --check-llm exits 0
+        caplog.clear()
+        monkeypatch.setattr(
+            "paperlab.llm.client.call_llm",
+            lambda *a, **kw: '{"status": "ok"}',
+        )
+        res_ok_llm = runner.invoke(cli, ["doctor", str(project_root), "--check-llm"])
+        assert res_ok_llm.exit_code == 0
+        assert "'status': 'ok'" in caplog.text
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)

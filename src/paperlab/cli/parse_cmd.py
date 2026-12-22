@@ -1,21 +1,17 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from paperlab.cli.results import BatchResult
 from paperlab.config import load_settings
 from paperlab.parsing.pipeline import parse_and_persist
 from paperlab.storage.db import db_connection
 
 log = logging.getLogger(__name__)
 
-
-@dataclass(frozen=True, slots=True)
-class ParseResult:
-    completed: list[int] = field(default_factory=list)
-    failed: list[int] = field(default_factory=list)
+ParseResult = BatchResult
 
 
 def parse_path(
