@@ -131,7 +131,7 @@ def parse_and_persist(
     deepxiv_token: str | None = None,
 ) -> CanonicalPaper:
     root = Path(project_root).expanduser().resolve()
-    settings = load_settings(root, require_prompts=False)
+    settings = load_settings(root, require_prompts=False, validate_llm_trust=False)
     db_path = (root / settings.database.path).resolve()
     pre_enrich_biomed_metadata(
         db_path=db_path,

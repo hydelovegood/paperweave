@@ -8,6 +8,7 @@ from paperlab.cli.ingest_cmd import ingest_path
 from paperlab.cli.parse_cmd import ParseResult, parse_path
 from paperlab.cli.qa_cmd import qa_path
 from paperlab.cli.summarize_cmd import summarize_path
+from paperlab.config import load_settings
 from paperlab.ingest.registry import IngestResult
 
 
@@ -30,7 +31,9 @@ def run_path(
     force: bool = False,
     fail_fast: bool = False,
     concurrency: int = 1,
+    trust_project_llm_url: bool = False,
 ) -> RunResult:
+    load_settings(project_root, trust_project_llm_url=trust_project_llm_url)
     process_all = all_ or force
     ingest_result = ingest_path(project_root, target, recursive=recursive)
     parse_result = parse_path(
@@ -47,6 +50,7 @@ def run_path(
         force=force,
         fail_fast=fail_fast,
         concurrency=concurrency,
+        trust_project_llm_url=trust_project_llm_url,
     )
     qa_completed = qa_path(
         project_root,
@@ -55,6 +59,7 @@ def run_path(
         force=force,
         fail_fast=fail_fast,
         concurrency=concurrency,
+        trust_project_llm_url=trust_project_llm_url,
     )
     summary_exports = export_summary_cmd(project_root)
     qa_exports = export_qa_cmd(project_root)

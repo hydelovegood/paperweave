@@ -12,7 +12,7 @@ log = logging.getLogger(__name__)
 
 def export_summary_cmd(project_root: Path | str) -> int:
     root = Path(project_root).expanduser().resolve()
-    settings = load_settings(root, require_prompts=False)
+    settings = load_settings(root, require_prompts=False, validate_llm_trust=False)
     db_path = (root / settings.database.path).resolve()
     output_path = root / settings.export.summary_file
 
@@ -23,7 +23,7 @@ def export_summary_cmd(project_root: Path | str) -> int:
 
 def export_qa_cmd(project_root: Path | str) -> int:
     root = Path(project_root).expanduser().resolve()
-    settings = load_settings(root, require_prompts=False)
+    settings = load_settings(root, require_prompts=False, validate_llm_trust=False)
     db_path = (root / settings.database.path).resolve()
     output_path = root / settings.export.qa_file
 

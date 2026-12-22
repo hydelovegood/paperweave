@@ -9,7 +9,12 @@ from paperlab.config.settings import REQUIRED_PROMPT_FILES
 log = logging.getLogger(__name__)
 
 
-def run_doctor(project_root: Path | str, check_llm: bool = False) -> dict:
+def run_doctor(
+    project_root: Path | str,
+    check_llm: bool = False,
+    *,
+    trust_project_llm_url: bool = False,
+) -> dict:
     root = Path(project_root).expanduser().resolve()
     config_path = root / "configs" / "app.yaml"
     prompts_ok = all((root / "configs" / "prompts" / filename).exists() for filename in REQUIRED_PROMPT_FILES)
@@ -25,7 +30,11 @@ def run_doctor(project_root: Path | str, check_llm: bool = False) -> dict:
     if not report["config"]:
         return report
 
-    settings = load_settings(root, require_prompts=False)
+    settings = load_settings(
+        root,
+        require_prompts=False,
+        trust_project_llm_url=trust_project_llm_url,
+    )
     db_path = (root / settings.database.path).resolve()
     report["database"] = db_path.exists()
 

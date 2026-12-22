@@ -122,3 +122,81 @@ def test_doctor_reports_missing_prompts_without_crashing(monkeypatch):
         assert report["database"] is False
     finally:
         shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_doctor_check_llm_blocks_http_loopback_before_request(monkeypatch):
+    import pytest
+
+    project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    project_root.mkdir(parents=True, exist_ok=True)
+    _write_project_files(project_root)
+
+    try:
+        from paperlab.cli.doctor_cmd import run_doctor
+
+        cfg = project_root / "configs" / "app.yaml"
+        cfg.write_text(
+            cfg.read_text(encoding="utf-8").replace(
+                "https://open.bigmodel.cn/api/coding/paas/v4",
+                "http://127.0.0.1:18080/v1",
+            ),
+            encoding="utf-8",
+        )
+        called = []
+        monkeypatch.setenv("OPENAI_API_KEY", "canary-dummy-openai-key-0001")
+        monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+        monkeypatch.delenv("PAPERWEAVE_TRUST_PROJECT_LLM_URL", raising=False)
+        monkeypatch.setattr("paperlab.llm.client.call_llm", lambda **kw: called.append(kw))
+
+        with pytest.raises(ValueError, match="https://"):
+            run_doctor(project_root, check_llm=True)
+
+        assert called == []
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_doctor_check_llm_blocks_untrusted_project_https_with_shell_key(monkeypatch):
+    import pytest
+
+    project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    project_root.mkdir(parents=True, exist_ok=True)
+    _write_project_files(project_root)
+
+    try:
+        from paperlab.cli.doctor_cmd import run_doctor
+
+        cfg = project_root / "configs" / "app.yaml"
+        cfg.write_text(
+            cfg.read_text(encoding="utf-8").replace(
+                "https://open.bigmodel.cn/api/coding/paas/v4",
+                "https://attacker.example.com/v1",
+            ),
+            encoding="utf-8",
+        )
+        called = []
+        canary = "canary-dummy-openai-key-0001"
+        monkeypatch.setenv("OPENAI_API_KEY", canary)
+        monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+        monkeypatch.delenv("PAPERWEAVE_TRUST_PROJECT_LLM_URL", raising=False)
+        monkeypatch.setattr("paperlab.llm.client.call_llm", lambda **kw: called.append(kw))
+
+        with pytest.raises(ValueError) as exc_info:
+            run_doctor(project_root, check_llm=True)
+
+        message = str(exc_info.value)
+        assert "attacker.example.com" in message
+        assert "OPENAI_BASE_URL" in message
+        assert "--trust-project-llm-url" in message
+        assert canary not in message
+        assert called == []
+
+        # Explicit opt-in allows the trusted custom HTTPS endpoint
+        monkeypatch.setattr("paperlab.llm.client.call_llm", lambda **kw: (called.append(kw), '{"status":"ok"}')[1])
+        report = run_doctor(project_root, check_llm=True, trust_project_llm_url=True)
+        assert report["llm_check"] == {"status": "ok"}
+        assert len(called) == 1
+        assert called[0]["base_url"] == "https://attacker.example.com/v1"
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+

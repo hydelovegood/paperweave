@@ -4,6 +4,8 @@ import hashlib
 import json
 import re
 
+from paperlab.config.settings import validate_llm_base_url
+
 _client_cache: dict[str, object] = {}
 
 REQUEST_TIMEOUT_SECONDS = 300
@@ -12,13 +14,14 @@ REQUEST_TIMEOUT_SECONDS = 300
 def _get_client(api_key: str, base_url: str, max_retries: int = 2):
     from openai import OpenAI
 
+    validated_base_url = validate_llm_base_url(base_url)
     key_fingerprint = hashlib.sha256(api_key.encode("utf-8")).hexdigest()
-    cache_key = f"{key_fingerprint}:{base_url}:{max_retries}"
+    cache_key = f"{key_fingerprint}:{validated_base_url}:{max_retries}"
     client = _client_cache.get(cache_key)
     if client is None:
         client = OpenAI(
             api_key=api_key,
-            base_url=base_url,
+            base_url=validated_base_url,
             max_retries=max_retries,
             timeout=REQUEST_TIMEOUT_SECONDS,
         )
@@ -36,12 +39,11 @@ def call_llm(
 ) -> str:
     if not api_key or not api_key.strip():
         raise ValueError("Missing OPENAI_API_KEY for LLM request")
-    if not base_url or not base_url.strip():
-        raise ValueError("Missing base_url for LLM request")
+    validated_base_url = validate_llm_base_url(base_url, resolve_dns=True)
     if not model or not model.strip():
         raise ValueError("Missing model for LLM request")
 
-    client = _get_client(api_key, base_url, max_retries)
+    client = _get_client(api_key, validated_base_url, max_retries)
     response = client.chat.completions.create(
         model=model,
         messages=[

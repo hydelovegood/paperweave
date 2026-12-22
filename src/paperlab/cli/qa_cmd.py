@@ -35,9 +35,10 @@ def qa_path(
     force: bool = False,
     fail_fast: bool = False,
     concurrency: int = 1,
+    trust_project_llm_url: bool = False,
 ) -> list[int]:
     root = Path(project_root).expanduser().resolve()
-    settings = load_settings(root)
+    settings = load_settings(root, trust_project_llm_url=trust_project_llm_url)
     db_path = (root / settings.database.path).resolve()
 
     if paper_ids:
@@ -56,20 +57,29 @@ def qa_path(
 
     if concurrency > 1:
         with ThreadPoolExecutor(max_workers=concurrency) as pool:
-            results = pool.map(lambda pid: _try_qa(root, pid, fail_fast), target_ids)
+            results = pool.map(
+                lambda pid: _try_qa(root, pid, fail_fast, trust_project_llm_url=trust_project_llm_url),
+                target_ids,
+            )
         return [pid for pid in results if pid is not None]
 
     completed = []
     for pid in target_ids:
-        done = _try_qa(root, pid, fail_fast)
+        done = _try_qa(root, pid, fail_fast, trust_project_llm_url=trust_project_llm_url)
         if done is not None:
             completed.append(done)
     return completed
 
 
-def _try_qa(root: Path, pid: int, fail_fast: bool) -> int | None:
+def _try_qa(
+    root: Path,
+    pid: int,
+    fail_fast: bool,
+    *,
+    trust_project_llm_url: bool = False,
+) -> int | None:
     try:
-        generate_qa(root, pid)
+        generate_qa(root, pid, trust_project_llm_url=trust_project_llm_url)
         log.info("Generated QA for paper %d", pid)
         return pid
     except _WORKER_ERRORS as exc:

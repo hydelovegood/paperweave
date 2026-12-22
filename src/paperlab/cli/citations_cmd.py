@@ -17,7 +17,7 @@ def citations_forward_cmd(
     max_results: int | None = None,
 ) -> list[int]:
     root = Path(project_root).expanduser().resolve()
-    settings = load_settings(root, require_prompts=False)
+    settings = load_settings(root, require_prompts=False, validate_llm_trust=False)
     db_path = (root / settings.database.path).resolve()
 
     target_ids = paper_ids or select_papers_for_citations(db_path)

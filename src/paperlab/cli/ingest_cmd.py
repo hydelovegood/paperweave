@@ -12,7 +12,7 @@ log = logging.getLogger(__name__)
 
 def ingest_path(project_root: Path | str, target: Path | str, recursive: bool = False) -> IngestResult:
     root = Path(project_root).expanduser().resolve()
-    settings = load_settings(root, require_prompts=False)
+    settings = load_settings(root, require_prompts=False, validate_llm_trust=False)
     db_path = (root / settings.database.path).resolve()
     if not db_path.exists():
         raise FileNotFoundError(f"Database not initialized: {db_path}. Run `paperweave init {root}` first.")
