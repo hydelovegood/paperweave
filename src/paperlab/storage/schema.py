@@ -137,7 +137,8 @@ SCHEMA_STATEMENTS = (
         input_hash TEXT,
         started_at TEXT NOT NULL,
         ended_at TEXT,
-        log_path TEXT
+        log_path TEXT,
+        error_message TEXT
     )
     """,
 )
@@ -165,6 +166,7 @@ def create_all_tables(connection: sqlite3.Connection) -> None:
     for statement in INDEX_STATEMENTS:
         connection.execute(statement)
     _ensure_papers_columns(connection)
+    ensure_task_runs_columns(connection)
     connection.commit()
 
 
@@ -187,3 +189,16 @@ def _ensure_papers_columns(connection: sqlite3.Connection) -> None:
     }
     if "version" not in qa_columns:
         connection.execute("ALTER TABLE qa_items ADD COLUMN version TEXT NOT NULL DEFAULT 'v1'")
+
+
+def ensure_task_runs_columns(connection: sqlite3.Connection) -> bool:
+    columns = {
+        row[1]
+        for row in connection.execute("PRAGMA table_info(task_runs)").fetchall()
+    }
+    if not columns:
+        return False
+    if "error_message" not in columns:
+        connection.execute("ALTER TABLE task_runs ADD COLUMN error_message TEXT")
+        return True
+    return False

@@ -417,3 +417,44 @@ def test_build_summary_md_supports_biomedical_schema():
     assert "Treatment X lowered blood pressure by 8 mmHg." in md
     assert "## 证据锚点" in md
     assert "BP reduction" in md
+
+
+def test_summarize_paper_persists_error_message_on_failure(monkeypatch):
+    project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    project_root.mkdir(parents=True, exist_ok=True)
+    _write_project_files(project_root)
+
+    try:
+        from paperlab.cli.init_cmd import init_project
+        db_path = init_project(project_root)
+
+        now = "2026-04-10T00:00:00+00:00"
+        with sqlite3.connect(db_path) as conn:
+            cursor = conn.execute(
+                "INSERT INTO papers (paper_uid, parse_status, summary_status, enrich_status, qa_status, graph_status, citation_status, created_at, updated_at) "
+                "VALUES ('p-fail-msg', 'done', 'pending', 'pending', 'pending', 'pending', 'pending', ?, ?)",
+                (now, now),
+            )
+            paper_id = cursor.lastrowid
+            conn.commit()
+
+        _setup_parsed_paper(project_root, paper_id)
+        monkeypatch.setattr(
+            "paperlab.llm.summary.call_llm",
+            lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("rate limit exceeded")),
+        )
+
+        with pytest.raises(RuntimeError, match="rate limit exceeded"):
+            summarize_paper(project_root, paper_id)
+
+        with sqlite3.connect(db_path) as conn:
+            row = conn.execute(
+                "SELECT status, error_message FROM task_runs WHERE task_name = 'summary' AND target_id = ? ORDER BY id DESC LIMIT 1",
+                (str(paper_id),),
+            ).fetchone()
+
+        assert row is not None
+        assert row[0] == "failed"
+        assert "rate limit exceeded" in row[1]
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)

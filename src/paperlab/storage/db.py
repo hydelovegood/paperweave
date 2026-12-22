@@ -5,22 +5,39 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from paperlab.storage.schema import INDEX_STATEMENTS, create_all_tables
+from paperlab.storage.schema import INDEX_STATEMENTS, create_all_tables, ensure_task_runs_columns
 
 BUSY_TIMEOUT_MS = 5000
 
 _indexed_paths: set[Path] = set()
 
 
-def _ensure_indexes(conn: sqlite3.Connection) -> None:
-    # Once per process per path: upgrades databases created before the indexes
-    # existed. Skipped silently for databases that predate init (no tables yet).
+def _ensure_indexes(conn: sqlite3.Connection) -> bool:
+    # Once per process per path: upgrades databases created before indexes or
+    # task_runs.error_message existed. Skipped silently for databases that
+    # predate init (no tables yet).
+    try:
+        tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        if not tables:
+            return False
+        ensure_task_runs_columns(conn)
+        conn.commit()
+    except sqlite3.OperationalError:
+        conn.rollback()
+        return False
+
     try:
         for statement in INDEX_STATEMENTS:
             conn.execute(statement)
         conn.commit()
     except sqlite3.OperationalError:
         conn.rollback()
+    return True
 
 
 @contextmanager
@@ -33,8 +50,7 @@ def db_connection(db_path: Path | str) -> Iterator[sqlite3.Connection]:
     path = Path(db_path).expanduser().resolve()
     conn = sqlite3.connect(path)
     try:
-        if path not in _indexed_paths:
-            _ensure_indexes(conn)
+        if path not in _indexed_paths and _ensure_indexes(conn):
             _indexed_paths.add(path)
         # journal_mode is persistent, so this also upgrades pre-WAL databases.
         conn.execute("PRAGMA journal_mode = WAL")

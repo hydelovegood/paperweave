@@ -129,3 +129,66 @@ def test_init_project_bootstraps_production_ready_prompts() -> None:
         assert '"methodological"' in biomed_qa_system
     finally:
         shutil.rmtree(tmp_root, ignore_errors=True)
+
+
+def test_task_runs_has_error_message_column_and_upgrades_legacy_db() -> None:
+    tmp_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    tmp_root.mkdir(parents=True, exist_ok=True)
+    db_path = tmp_root / "db" / "papers.db"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+
+    try:
+        # Simulate a pre-existing database created before task_runs.error_message existed.
+        with sqlite3.connect(db_path) as conn:
+            conn.execute(
+                """
+                CREATE TABLE papers (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    paper_uid TEXT NOT NULL UNIQUE,
+                    canonical_title TEXT,
+                    parse_status TEXT DEFAULT 'pending',
+                    enrich_status TEXT DEFAULT 'pending',
+                    summary_status TEXT DEFAULT 'pending',
+                    qa_status TEXT DEFAULT 'pending',
+                    graph_status TEXT DEFAULT 'pending',
+                    citation_status TEXT DEFAULT 'pending',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE task_runs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_name TEXT NOT NULL,
+                    target_type TEXT NOT NULL,
+                    target_id TEXT,
+                    model_name TEXT,
+                    status TEXT NOT NULL,
+                    input_hash TEXT,
+                    started_at TEXT NOT NULL,
+                    ended_at TEXT,
+                    log_path TEXT
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO task_runs (task_name, target_type, target_id, model_name, status, input_hash, started_at, ended_at, log_path)
+                VALUES ('summary', 'paper', '1', 'glm-5.1', 'done', 'abc', '2026-04-01T00:00:00+00:00', '2026-04-01T00:01:00+00:00', 'data/logs/old.log')
+                """
+            )
+            conn.commit()
+
+        from paperlab.storage.db import db_connection
+
+        with db_connection(db_path) as conn:
+            cols = {row[1] for row in conn.execute("PRAGMA table_info(task_runs)").fetchall()}
+            assert "error_message" in cols
+            existing = conn.execute(
+                "SELECT task_name, status, log_path, error_message FROM task_runs"
+            ).fetchall()
+            assert existing == [("summary", "done", "data/logs/old.log", None)]
+    finally:
+        shutil.rmtree(tmp_root, ignore_errors=True)

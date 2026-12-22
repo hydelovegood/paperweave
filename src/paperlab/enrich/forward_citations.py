@@ -15,7 +15,7 @@ from paperlab.enrich import semanticscholar_client as s2
 from paperlab.enrich import unpaywall_client as unpaywall
 from paperlab.storage.db import db_connection
 from paperlab.storage.status import compute_citations_input_hash
-from paperlab.storage.task_runs import record_task_run
+from paperlab.storage.task_runs import format_task_error, record_task_run
 
 
 def track_forward_citations(
@@ -84,7 +84,7 @@ def track_forward_citations(
             input_hash, started_at, ended_at,
         )
         return citing_ids
-    except Exception:
+    except Exception as exc:
         ended_at = datetime.now(timezone.utc).isoformat()
         with db_connection(db_path) as conn:
             conn.execute(
@@ -95,6 +95,7 @@ def track_forward_citations(
         record_task_run(
             db_path, "citations", "paper", str(paper_id), "metadata-only", "failed",
             input_hash, started_at, ended_at,
+            error_message=format_task_error(exc),
         )
         raise
 

@@ -8,6 +8,7 @@ from pathlib import Path
 from paperlab.config import load_settings
 from paperlab.parsing.pipeline import parse_and_persist
 from paperlab.storage.db import db_connection
+from paperlab.storage.task_runs import format_task_error, record_task_run
 
 log = logging.getLogger(__name__)
 
@@ -47,16 +48,42 @@ def parse_path(
     failed: list[int] = []
 
     for paper_id in target_ids:
+        started_at = datetime.now(timezone.utc).isoformat()
         try:
             input_path = _primary_file_path(db_path, paper_id)
             if input_path is None:
                 raise FileNotFoundError(f"No primary file for paper {paper_id}")
             parse_and_persist(root, paper_id, input_path, deepxiv_token=settings.secrets.deepxiv_token)
             _mark_parse_done(db_path, paper_id)
+            ended_at = datetime.now(timezone.utc).isoformat()
+            record_task_run(
+                db_path,
+                "parse",
+                "paper",
+                str(paper_id),
+                None,
+                "done",
+                None,
+                started_at,
+                ended_at,
+            )
             completed.append(paper_id)
             log.info("Parsed paper %d", paper_id)
         except Exception as exc:
             _mark_parse_failed(db_path, paper_id)
+            ended_at = datetime.now(timezone.utc).isoformat()
+            record_task_run(
+                db_path,
+                "parse",
+                "paper",
+                str(paper_id),
+                None,
+                "failed",
+                None,
+                started_at,
+                ended_at,
+                error_message=format_task_error(exc),
+            )
             failed.append(paper_id)
             log.warning("Failed to parse paper %d: %s", paper_id, exc)
             if fail_fast:
