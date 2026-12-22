@@ -6,7 +6,7 @@ from pathlib import Path
 
 from paperlab.config import load_settings
 from paperlab.llm.client import call_llm, extract_json_array
-from paperlab.llm.task_common import infer_prompt_version, write_llm_log
+from paperlab.llm.task_common import append_language_directive, infer_prompt_version, write_llm_log
 from paperlab.storage.db import db_connection
 from paperlab.storage.status import compute_qa_input_hash
 from paperlab.storage.task_runs import is_task_completed, record_task_run
@@ -44,6 +44,7 @@ def generate_qa(project_root: Path | str, paper_id: int) -> list[dict]:
         valid_types = QA_TYPES
 
     system_prompt = system_prompt_path.read_text(encoding="utf-8")
+    system_prompt = append_language_directive(system_prompt, settings.llm.lang)
 
     user_template = user_prompt_path.read_text(encoding="utf-8")
     sections_text = "\n\n".join(

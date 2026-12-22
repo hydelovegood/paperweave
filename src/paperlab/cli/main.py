@@ -36,7 +36,13 @@ def cli():
 def init(root):
     """Initialize project"""
     init_cmd.init_project(root)
-    log.info("Project initialized at %s", root)
+    click.echo(f"Project initialized at {root}")
+    click.echo("Next steps:")
+    click.echo(f"  1. Copy {root}/.env.example to {root}/.env and set OPENAI_API_KEY")
+    click.echo(
+        f"  2. Edit {root}/configs/app.yaml to configure your LLM base_url, models, lang (zh/en), and optional research_context"
+    )
+    click.echo(f"  3. Run `paperweave doctor {root}` to verify your setup")
 
 
 @cli.command()

@@ -2,18 +2,51 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from paperlab.config.settings import normalize_lang
 from paperlab.storage.db import db_connection
 
-QA_TYPE_LABELS = {
-    "reviewer": "审稿人视角",
-    "interview": "面试深入",
-    "author_defense": "作者答辩",
-    "methodological": "方法学审查",
-    "clinical": "临床适用性",
+QA_TYPE_LABELS_BY_LANG: dict[str, dict[str, str]] = {
+    "zh": {
+        "reviewer": "审稿人视角",
+        "interview": "面试深入",
+        "author_defense": "作者答辩",
+        "methodological": "方法学审查",
+        "clinical": "临床适用性",
+    },
+    "en": {
+        "reviewer": "Reviewer Perspective",
+        "interview": "Interview Deep Dive",
+        "author_defense": "Author Defense",
+        "methodological": "Methodological Review",
+        "clinical": "Clinical Applicability",
+    },
+}
+
+QA_TYPE_LABELS = QA_TYPE_LABELS_BY_LANG["zh"]
+
+QA_EXPORT_STRINGS: dict[str, dict[str, str]] = {
+    "zh": {
+        "paper_fallback": "论文 {paper_id}",
+        "depth_label": "深度",
+        "mode_explicit": "显式",
+        "mode_inferred": "推理",
+        "question_prefix": "问题：",
+    },
+    "en": {
+        "paper_fallback": "Paper {paper_id}",
+        "depth_label": "Depth",
+        "mode_explicit": "Explicit",
+        "mode_inferred": "Inferred",
+        "question_prefix": "Q: ",
+    },
 }
 
 
-def export_qa(db_path: Path | str, output_path: Path | str) -> int:
+def export_qa(db_path: Path | str, output_path: Path | str, lang: str = "zh") -> int:
+    normalized_lang = normalize_lang(lang)
+    type_labels = QA_TYPE_LABELS_BY_LANG[normalized_lang]
+    strings = QA_EXPORT_STRINGS[normalized_lang]
+
     db = Path(db_path).expanduser().resolve()
     out = Path(output_path).expanduser().resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -50,14 +83,15 @@ def export_qa(db_path: Path | str, output_path: Path | str) -> int:
                 continue
 
             paper_count += 1
-            parts.append(f"# {title or 'Paper ' + str(paper_id)}")
+            fallback_title = strings["paper_fallback"].format(paper_id=paper_id)
+            parts.append(f"# {title or fallback_title}")
             parts.append("")
 
             current_type = ""
             for qa_type, question, answer, category, depth, mode in items:
                 if qa_type != current_type:
                     current_type = qa_type
-                    label = QA_TYPE_LABELS.get(qa_type, qa_type)
+                    label = type_labels.get(qa_type, qa_type)
                     parts.append(f"## {label}")
                     parts.append("")
 
@@ -65,13 +99,15 @@ def export_qa(db_path: Path | str, output_path: Path | str) -> int:
                 if category:
                     meta.append(category)
                 if depth is not None:
-                    meta.append(f"深度: {depth}")
+                    meta.append(f"{strings['depth_label']}: {depth}")
                 if mode:
-                    mode_label = "显式" if mode == "explicit" else "推理"
+                    mode_label = (
+                        strings["mode_explicit"] if mode == "explicit" else strings["mode_inferred"]
+                    )
                     meta.append(mode_label)
                 meta_str = f" [{', '.join(meta)}]" if meta else ""
 
-                parts.append(f"### Q: {question}{meta_str}")
+                parts.append(f"### {strings['question_prefix']}{question}{meta_str}")
                 parts.append("")
                 parts.append(answer)
                 parts.append("")
