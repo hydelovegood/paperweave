@@ -333,3 +333,136 @@ def test_generate_qa_cached_result_keeps_evidence_shape(monkeypatch):
         assert second[0]["evidence"] == first[0]["evidence"]
     finally:
         shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_generate_qa_prunes_non_core_sections_and_enforces_budget(monkeypatch):
+    project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    project_root.mkdir(parents=True, exist_ok=True)
+    _write_project_files(project_root)
+
+    try:
+        from paperlab.cli.init_cmd import init_project
+        db_path = init_project(project_root)
+
+        (project_root / "configs" / "prompts" / "qa_user_v1.txt").write_text(
+            "# {paper_title}\n\n## Abstract\n{paper_abstract}\n\n{paper_sections}\n",
+            encoding="utf-8",
+        )
+        config_path = project_root / "configs" / "app.yaml"
+        config_path.write_text(
+            config_path.read_text(encoding="utf-8").replace(
+                "  research_context: multi-agent reinforcement learning",
+                "  research_context: multi-agent reinforcement learning\n  max_prompt_chars: 220",
+            ),
+            encoding="utf-8",
+        )
+
+        now = "2026-04-10T00:00:00+00:00"
+        with sqlite3.connect(db_path) as conn:
+            cursor = conn.execute(
+                "INSERT INTO papers (paper_uid, parse_status, qa_status, enrich_status, summary_status, graph_status, created_at, updated_at) "
+                "VALUES ('p-qa-prune', 'done', 'pending', 'pending', 'pending', 'pending', ?, ?)",
+                (now, now),
+            )
+            paper_id = cursor.lastrowid
+            conn.commit()
+
+        parsed_dir = project_root / "data" / "parsed"
+        parsed_dir.mkdir(parents=True, exist_ok=True)
+        paper_data = {
+            "title": "Pruned QA Paper",
+            "abstract": "Top abstract.",
+            "sections": [
+                {"name": "Abstract", "text": "Duplicate abstract body.", "order": 1},
+                {"name": "1 Introduction", "text": "Core intro content.", "order": 2},
+                {"name": "2 Method", "text": "Core method content.", "order": 3},
+                {"name": "Acknowledgments", "text": "Thanks.", "order": 4},
+                {"name": "Funding", "text": "Grant 999.", "order": 5},
+                {"name": "7 References", "text": "[1] Very long bibliography." * 20, "order": 6},
+                {"name": "Appendix A", "text": "Appendix details " * 40, "order": 7},
+            ],
+            "full_text": "full text",
+        }
+        (parsed_dir / f"{paper_id}.json").write_text(
+            json.dumps(paper_data, ensure_ascii=False), encoding="utf-8"
+        )
+
+        captured_prompts: list[str] = []
+
+        def fake_call_llm(**kwargs):
+            captured_prompts.append(kwargs["user_prompt"])
+            return json.dumps(_sample_qa_items())
+
+        monkeypatch.setattr("paperlab.llm.qa.call_llm", fake_call_llm)
+
+        first = generate_qa(project_root, paper_id)
+        second = generate_qa(project_root, paper_id)
+
+        assert first == second
+        assert len(captured_prompts) == 1  # Cache reused on second call
+        prompt = captured_prompts[0]
+        assert "## 1 Introduction\nCore intro content." in prompt
+        assert "## 2 Method\nCore method content." in prompt
+        assert "Duplicate abstract body." not in prompt
+        assert "Acknowledgments" not in prompt
+        assert "Funding" not in prompt
+        assert "Very long bibliography" not in prompt
+        assert "...[truncated]" in prompt
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_generate_qa_retains_abstract_section_when_abstract_field_empty(monkeypatch):
+    project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    project_root.mkdir(parents=True, exist_ok=True)
+    _write_project_files(project_root)
+
+    try:
+        from paperlab.cli.init_cmd import init_project
+        db_path = init_project(project_root)
+
+        (project_root / "configs" / "prompts" / "qa_user_v1.txt").write_text(
+            "# {paper_title}\n\n## Abstract\n{paper_abstract}\n\n{paper_sections}\n",
+            encoding="utf-8",
+        )
+
+        now = "2026-04-10T00:00:00+00:00"
+        with sqlite3.connect(db_path) as conn:
+            cursor = conn.execute(
+                "INSERT INTO papers (paper_uid, parse_status, qa_status, enrich_status, summary_status, graph_status, created_at, updated_at) "
+                "VALUES ('p-qa-empty-abs', 'done', 'pending', 'pending', 'pending', 'pending', ?, ?)",
+                (now, now),
+            )
+            paper_id = cursor.lastrowid
+            conn.commit()
+
+        parsed_dir = project_root / "data" / "parsed"
+        parsed_dir.mkdir(parents=True, exist_ok=True)
+        paper_data = {
+            "title": "No Top Abstract QA Paper",
+            "abstract": "",
+            "sections": [
+                {"name": "Abstract", "text": "Fallback section abstract.", "order": 1},
+                {"name": "Introduction", "text": "Intro text.", "order": 2},
+                {"name": "References", "text": "Refs.", "order": 3},
+            ],
+            "full_text": "full text",
+        }
+        (parsed_dir / f"{paper_id}.json").write_text(
+            json.dumps(paper_data, ensure_ascii=False), encoding="utf-8"
+        )
+
+        captured_prompts: list[str] = []
+
+        def fake_call_llm(**kwargs):
+            captured_prompts.append(kwargs["user_prompt"])
+            return json.dumps(_sample_qa_items())
+
+        monkeypatch.setattr("paperlab.llm.qa.call_llm", fake_call_llm)
+
+        generate_qa(project_root, paper_id)
+        assert len(captured_prompts) == 1
+        assert "Fallback section abstract." in captured_prompts[0]
+        assert "References" not in captured_prompts[0]
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)

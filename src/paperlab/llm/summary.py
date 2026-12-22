@@ -6,7 +6,7 @@ from pathlib import Path
 
 from paperlab.config import load_settings
 from paperlab.llm.client import call_llm, extract_json_object
-from paperlab.llm.task_common import infer_prompt_version, write_llm_log
+from paperlab.llm.task_common import build_prompt_sections, infer_prompt_version, write_llm_log
 from paperlab.storage.db import db_connection
 from paperlab.storage.status import compute_summary_input_hash
 from paperlab.storage.task_runs import is_task_completed, record_task_run
@@ -66,9 +66,7 @@ def summarize_paper(project_root: Path | str, paper_id: int) -> dict:
     system_prompt = system_prompt.replace("{research_context}", settings.llm.research_context)
 
     user_template = user_prompt_path.read_text(encoding="utf-8")
-    sections_text = "\n\n".join(
-        f"## {s['name']}\n{s['text']}" for s in paper.get("sections", [])
-    )
+    sections_text = build_prompt_sections(paper, max_chars=settings.llm.max_prompt_chars)
     user_prompt = user_template.replace("{paper_title}", paper.get("title", ""))
     user_prompt = user_prompt.replace("{paper_abstract}", paper.get("abstract", ""))
     user_prompt = user_prompt.replace("{paper_sections}", sections_text)

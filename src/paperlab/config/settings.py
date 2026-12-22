@@ -9,6 +9,7 @@ import yaml
 
 DEFAULT_CONFIG_RELATIVE_PATH = Path("configs/app.yaml")
 DEFAULT_ENV_RELATIVE_PATH = Path(".env")
+DEFAULT_MAX_PROMPT_CHARS = 48_000
 REQUIRED_PROMPT_FILES = (
     "summary_system_v1.txt",
     "summary_user_v1.txt",
@@ -38,6 +39,7 @@ class LLMSettings:
     lang: str
     max_retries: int
     research_context: str
+    max_prompt_chars: int = DEFAULT_MAX_PROMPT_CHARS
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,6 +122,10 @@ def load_settings(
             lang=str(config_data["llm"]["lang"]),
             max_retries=_as_int(config_data["llm"]["max_retries"]),
             research_context=str(config_data["llm"].get("research_context", "")),
+            max_prompt_chars=_as_optional_positive_int(
+                config_data["llm"].get("max_prompt_chars"),
+                default=DEFAULT_MAX_PROMPT_CHARS,
+            ),
         ),
         citations=CitationSettings(
             default_year_start=_as_int(config_data["citations"]["default_year_start"]),
@@ -190,3 +196,12 @@ def _as_int(value: Any) -> int:
         return int(str(value))
     except (TypeError, ValueError) as exc:
         raise ValueError(f"Expected integer value, got {value!r}") from exc
+
+
+def _as_optional_positive_int(value: Any, *, default: int) -> int:
+    if value is None:
+        return default
+    parsed = _as_int(value)
+    if parsed <= 0:
+        raise ValueError(f"Expected positive integer value, got {value!r}")
+    return parsed
