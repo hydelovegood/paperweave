@@ -196,3 +196,104 @@ def test_changed_file_to_existing_sha_is_deduplicated_without_integrity_error() 
         assert paper_rows == [(1,)]
     finally:
         shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_ingest_directory_skips_escaping_pdf_symlink_non_recursive(caplog) -> None:
+    project_root = _build_project_root()
+    target_dir = project_root / "imports" / "target"
+    outside_dir = project_root / "imports" / "outside"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    outside_dir.mkdir(parents=True, exist_ok=True)
+
+    inside_pdf = target_dir / "inside.pdf"
+    outside_pdf = outside_dir / "outside_secret.pdf"
+    inside_pdf.write_bytes(b"inside-pdf")
+    outside_pdf.write_bytes(b"outside-secret-pdf")
+    (target_dir / "linked.pdf").symlink_to(outside_pdf)
+
+    try:
+        from paperlab.cli.ingest_cmd import ingest_path
+        from paperlab.cli.init_cmd import init_project
+
+        db_path = init_project(project_root)
+        with caplog.at_level("WARNING", logger="paperlab.ingest.scanner"):
+            result = ingest_path(project_root, target_dir, recursive=False)
+
+        assert result.discovered == 1
+        assert result.registered == 1
+
+        rows = _fetch_rows(db_path, "SELECT path FROM files")
+        assert rows == [(str(inside_pdf.resolve()),)]
+        assert any("Skipping symlink" in record.message for record in caplog.records)
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_ingest_directory_skips_escaping_symlinks_recursive(caplog) -> None:
+    project_root = _build_project_root()
+    target_dir = project_root / "imports" / "target"
+    nested_dir = target_dir / "nested"
+    outside_dir = project_root / "imports" / "outside"
+    nested_dir.mkdir(parents=True, exist_ok=True)
+    outside_dir.mkdir(parents=True, exist_ok=True)
+
+    inside_pdf = target_dir / "inside.pdf"
+    nested_pdf = nested_dir / "nested_inside.pdf"
+    outside_pdf = outside_dir / "outside_secret.pdf"
+    inside_pdf.write_bytes(b"inside-pdf")
+    nested_pdf.write_bytes(b"nested-inside-pdf")
+    outside_pdf.write_bytes(b"outside-secret-pdf")
+
+    (target_dir / "linked.pdf").symlink_to(outside_pdf)
+    (target_dir / "linked_dir").symlink_to(outside_dir, target_is_directory=True)
+
+    try:
+        from paperlab.cli.ingest_cmd import ingest_path
+        from paperlab.cli.init_cmd import init_project
+
+        db_path = init_project(project_root)
+        with caplog.at_level("WARNING", logger="paperlab.ingest.scanner"):
+            result = ingest_path(project_root, target_dir, recursive=True)
+
+        assert result.discovered == 2
+        assert result.registered == 2
+
+        rows = _fetch_rows(db_path, "SELECT path FROM files ORDER BY path")
+        assert rows == sorted([(str(inside_pdf.resolve()),), (str(nested_pdf.resolve()),)])
+        assert any("Skipping symlink" in record.message for record in caplog.records)
+        assert any("Skipping symlinked directory" in record.message for record in caplog.records)
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_discover_pdf_paths_handles_broken_and_non_pdf_symlinks_and_uppercase_pdf(caplog) -> None:
+    project_root = _build_project_root()
+    target_dir = project_root / "imports" / "edge_cases"
+    outside_dir = project_root / "imports" / "outside"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    outside_dir.mkdir(parents=True, exist_ok=True)
+
+    valid_upper_pdf = target_dir / "PAPER.PDF"
+    valid_upper_pdf.write_bytes(b"upper-pdf")
+
+    outside_txt = outside_dir / "secret.txt"
+    outside_txt.write_text("not a pdf", encoding="utf-8")
+
+    (target_dir / "fake.pdf").symlink_to(outside_txt)
+    (target_dir / "broken.pdf").symlink_to(outside_dir / "does_not_exist.pdf")
+    (target_dir / "BROKEN_UPPER.PDF").symlink_to(outside_dir / "missing_upper.PDF")
+
+    try:
+        from paperlab.ingest.scanner import discover_pdf_paths
+
+        with caplog.at_level("WARNING", logger="paperlab.ingest.scanner"):
+            non_recursive = discover_pdf_paths(target_dir, recursive=False)
+            recursive = discover_pdf_paths(target_dir, recursive=True)
+
+        assert non_recursive == [valid_upper_pdf.resolve()]
+        assert recursive == [valid_upper_pdf.resolve()]
+        assert any("broken.pdf" in record.message for record in caplog.records)
+        assert any("fake.pdf" in record.message for record in caplog.records)
+        assert any("BROKEN_UPPER.PDF" in record.message for record in caplog.records)
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
