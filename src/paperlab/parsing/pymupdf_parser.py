@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 from paperlab.parsing.canonical import CanonicalPaper, CanonicalSection
@@ -15,28 +16,54 @@ SECTION_RE = re.compile(
 )
 
 
-def parse_pdf(pdf_path: Path | str) -> CanonicalPaper:
-    try:
-        import fitz
-    except ImportError as exc:
-        raise RuntimeError("PyMuPDF is not installed") from exc
+def extract_page_dict_content(page: Any) -> tuple[list[str], str]:
+    page_elements: list[str] = []
+    page_lines: list[str] = []
+    for block in page.get_text("dict")["blocks"]:
+        if "lines" not in block:
+            continue
+        block_lines = [
+            "".join(span["text"] for span in line["spans"])
+            for line in block["lines"]
+        ]
+        page_lines.extend(block_lines)
+        text = "".join(block_lines).strip()
+        if text:
+            page_elements.append(text)
+    page_text = "\n".join(page_lines) + ("\n" if page_lines else "")
+    return page_elements, page_text
 
+
+def parse_pdf(
+    pdf_path: Path | str,
+    document: Any | None = None,
+    prefetched_pages: dict[int, tuple[list[str], str]] | None = None,
+) -> CanonicalPaper:
     resolved_path = Path(pdf_path).expanduser().resolve()
-    document = fitz.open(resolved_path)
-    full_text = "".join(page.get_text() for page in document)
-    metadata = {key: value for key, value in document.metadata.items() if value}
+    owns_document = document is None
+    if owns_document:
+        try:
+            import fitz
+        except ImportError as exc:
+            raise RuntimeError("PyMuPDF is not installed") from exc
+        document = fitz.open(resolved_path)
 
-    elements: list[str] = []
-    for page in document:
-        for block in page.get_text("dict")["blocks"]:
-            if "lines" not in block:
-                continue
-            text = "".join(
-                span["text"] for line in block["lines"] for span in line["spans"]
-            ).strip()
-            if text:
-                elements.append(text)
-    document.close()
+    try:
+        metadata = {key: value for key, value in (document.metadata or {}).items() if value}
+        cached_pages = prefetched_pages or {}
+        elements: list[str] = []
+        page_texts: list[str] = []
+        for index in range(len(document)):
+            if index in cached_pages:
+                page_elements, page_text = cached_pages[index]
+            else:
+                page_elements, page_text = extract_page_dict_content(document[index])
+            elements.extend(page_elements)
+            page_texts.append(page_text)
+        full_text = "".join(page_texts)
+    finally:
+        if owns_document:
+            document.close()
 
     sections = _split_sections(elements)
     return CanonicalPaper(

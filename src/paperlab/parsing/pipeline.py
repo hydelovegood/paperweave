@@ -5,6 +5,7 @@ import re
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from paperlab.config import load_settings
 from paperlab.enrich.biomed_pre_enrich import pre_enrich_biomed_metadata
@@ -15,7 +16,7 @@ from paperlab.parsing.deepxiv_parser import (
     search_arxiv_paper,
 )
 from paperlab.parsing.pdf_utils import extract_arxiv_id, read_pdf_head_text, read_pdf_text
-from paperlab.parsing.pymupdf_parser import parse_pdf
+from paperlab.parsing.pymupdf_parser import extract_page_dict_content, parse_pdf
 from paperlab.storage.db import db_connection
 
 
@@ -62,6 +63,9 @@ def _parse_with_pmc_fallback(
     pmcid: str | None,
     input_path: Path | str,
     deepxiv_token: str | None = None,
+    head_text: str | None = None,
+    document: Any | None = None,
+    prefetched_pages: dict[int, tuple[list[str], str]] | None = None,
 ) -> CanonicalPaper:
     if pmcid:
         from paperlab.enrich.pmc_client import fetch_fulltext_xml, parse_jats_xml
@@ -71,15 +75,26 @@ def _parse_with_pmc_fallback(
             if canonical:
                 return replace(canonical, pmcid=pmcid)
 
+    if head_text is None and document is None and prefetched_pages is None:
+        return parse_document(
+            input_path=input_path,
+            deepxiv_token=deepxiv_token,
+        )
     return parse_document(
         input_path=input_path,
         deepxiv_token=deepxiv_token,
+        head_text=head_text,
+        document=document,
+        prefetched_pages=prefetched_pages,
     )
 
 
 def parse_document(
     input_path: Path | str,
     deepxiv_token: str | None = None,
+    head_text: str | None = None,
+    document: Any | None = None,
+    prefetched_pages: dict[int, tuple[list[str], str]] | None = None,
 ) -> CanonicalPaper:
     candidate = str(input_path).strip()
     direct_id = _extract_direct_arxiv_id(candidate)
@@ -89,16 +104,25 @@ def parse_document(
     resolved_path = Path(candidate).expanduser()
     if resolved_path.suffix.lower() == ".pdf":
         resolved_path = resolved_path.resolve()
-        text = read_pdf_head_text(resolved_path)
+        text = head_text if head_text is not None else read_pdf_head_text(resolved_path)
         arxiv_id = extract_arxiv_id(text)
+
+        def _parse_local_pdf() -> CanonicalPaper:
+            if document is not None:
+                return parse_pdf(
+                    resolved_path,
+                    document=document,
+                    prefetched_pages=prefetched_pages,
+                )
+            return parse_pdf(resolved_path)
 
         if arxiv_id:
             try:
                 return parse_arxiv_paper(arxiv_id, token=deepxiv_token)
             except DeepXivRecoverableError:
-                return parse_pdf(resolved_path)
+                return _parse_local_pdf()
 
-        return parse_pdf(resolved_path)
+        return _parse_local_pdf()
 
     if not resolved_path.exists():
         arxiv_id = search_arxiv_paper(candidate, token=deepxiv_token)
@@ -124,6 +148,36 @@ def _extract_direct_arxiv_id(value: str) -> str | None:
     return direct_match.group(0) if direct_match else None
 
 
+def _open_local_pdf_context(
+    input_path: Path | str,
+    max_head_pages: int = 2,
+) -> tuple[Any | None, str | None, dict[int, tuple[list[str], str]] | None]:
+    candidate = str(input_path).strip()
+    if _extract_direct_arxiv_id(candidate):
+        return None, None, None
+    resolved_path = Path(candidate).expanduser()
+    if resolved_path.suffix.lower() != ".pdf" or not resolved_path.is_file():
+        return None, None, None
+    try:
+        import fitz
+
+        document = fitz.open(resolved_path.resolve())
+    except Exception:
+        return None, None, None
+
+    try:
+        prefetched_pages: dict[int, tuple[list[str], str]] = {}
+        head_texts: list[str] = []
+        for index in range(min(max_head_pages, len(document))):
+            page_elements, page_text = extract_page_dict_content(document[index])
+            prefetched_pages[index] = (page_elements, page_text)
+            head_texts.append(page_text)
+        return document, "".join(head_texts), prefetched_pages
+    except Exception:
+        document.close()
+        return None, None, None
+
+
 def parse_and_persist(
     project_root: Path | str,
     paper_id: int,
@@ -133,20 +187,44 @@ def parse_and_persist(
     root = Path(project_root).expanduser().resolve()
     settings = load_settings(root, require_prompts=False)
     db_path = (root / settings.database.path).resolve()
-    pre_enrich_biomed_metadata(
-        db_path=db_path,
-        paper_id=paper_id,
-        input_path=input_path,
-        ncbi_api_key=settings.secrets.ncbi_api_key,
-    )
+    document, head_text, prefetched_pages = _open_local_pdf_context(input_path)
+    try:
+        if head_text is not None:
+            pre_enrich_biomed_metadata(
+                db_path=db_path,
+                paper_id=paper_id,
+                input_path=input_path,
+                ncbi_api_key=settings.secrets.ncbi_api_key,
+                head_text=head_text,
+            )
+        else:
+            pre_enrich_biomed_metadata(
+                db_path=db_path,
+                paper_id=paper_id,
+                input_path=input_path,
+                ncbi_api_key=settings.secrets.ncbi_api_key,
+            )
 
-    # Check if paper has PMCID (from prior resolve) -> prefer PMC full text
-    pmcid = _get_pmcid(db_path, paper_id)
-    canonical = _parse_with_pmc_fallback(
-        pmcid=pmcid,
-        input_path=input_path,
-        deepxiv_token=deepxiv_token or settings.secrets.deepxiv_token,
-    )
+        # Check if paper has PMCID (from prior resolve) -> prefer PMC full text
+        pmcid = _get_pmcid(db_path, paper_id)
+        if document is not None:
+            canonical = _parse_with_pmc_fallback(
+                pmcid=pmcid,
+                input_path=input_path,
+                deepxiv_token=deepxiv_token or settings.secrets.deepxiv_token,
+                head_text=head_text,
+                document=document,
+                prefetched_pages=prefetched_pages,
+            )
+        else:
+            canonical = _parse_with_pmc_fallback(
+                pmcid=pmcid,
+                input_path=input_path,
+                deepxiv_token=deepxiv_token or settings.secrets.deepxiv_token,
+            )
+    finally:
+        if document is not None:
+            document.close()
     canonical = _apply_biomed_metadata(canonical, _get_biomed_metadata(db_path, paper_id))
 
     parsed_dir = (root / settings.paths.parsed_dir).resolve()

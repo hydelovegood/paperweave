@@ -13,6 +13,7 @@ def pre_enrich_biomed_metadata(
     paper_id: int,
     input_path: Path | str,
     ncbi_api_key: str = "",
+    head_text: str | None = None,
 ) -> None:
     existing = _get_biomed_metadata(db_path, paper_id)
     if existing.get("pmid") or existing.get("pmcid"):
@@ -20,10 +21,11 @@ def pre_enrich_biomed_metadata(
 
     from paperlab.enrich import pubmed_client
 
-    try:
-        head_text = read_pdf_head_text(input_path, max_pages=2)
-    except Exception:
-        return
+    if head_text is None:
+        try:
+            head_text = read_pdf_head_text(input_path, max_pages=2)
+        except Exception:
+            return
     doi = extract_doi(head_text)
     resolved = None
     try:

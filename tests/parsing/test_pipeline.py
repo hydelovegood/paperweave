@@ -487,3 +487,265 @@ def test_parse_and_persist_continues_when_biomed_pre_enrich_lookup_fails(monkeyp
         assert status == "done"
     finally:
         shutil.rmtree(project_root, ignore_errors=True)
+
+
+def _create_synthetic_pdf(
+    pdf_path: Path,
+    pages_lines: list[list[str]],
+    *,
+    title: str = "Synthetic Test Paper",
+    author: str = "Alice Smith; Bob Jones",
+) -> None:
+    import fitz
+
+    doc = fitz.open()
+    doc.set_metadata({"title": title, "author": author})
+    for lines in pages_lines:
+        page = doc.new_page()
+        y = 72
+        for line in lines:
+            page.insert_text((72, y), line, fontsize=11)
+            y += 18
+    doc.save(pdf_path)
+    doc.close()
+
+
+def _insert_pending_paper(db_path: Path, paper_uid: str) -> int:
+    now = "2026-04-10T00:00:00+00:00"
+    with sqlite3.connect(db_path) as conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO papers (
+                paper_uid,
+                parse_status,
+                enrich_status,
+                summary_status,
+                qa_status,
+                graph_status,
+                citation_status,
+                created_at,
+                updated_at
+            )
+            VALUES (?, 'pending', 'pending', 'pending', 'pending', 'pending', 'pending', ?, ?)
+            """,
+            (paper_uid, now, now),
+        )
+        paper_row_id = cursor.lastrowid
+        conn.commit()
+    return int(paper_row_id)
+
+
+def test_parse_and_persist_reuses_single_pdf_handle_and_single_pass_dict(monkeypatch) -> None:
+    import fitz
+
+    from paperlab.cli.init_cmd import init_project
+    from paperlab.parsing.pipeline import parse_and_persist
+    from paperlab.parsing.pymupdf_parser import parse_pdf
+
+    project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    project_root.mkdir(parents=True, exist_ok=True)
+    _write_project_files(project_root)
+
+    try:
+        db_path = init_project(project_root)
+        paper_row_id = _insert_pending_paper(db_path, "paper-single-pass")
+        pdf_path = project_root / "synthetic_5p.pdf"
+        pages_lines = [
+            [
+                "Single-Pass PDF Parsing Evaluation",
+                "DOI: 10.1000/test.2026.001",
+                "Abstract",
+                "We evaluate single-pass dict extraction in PaperWeave.",
+                "1. Introduction",
+                "Introductory paragraph on page one.",
+            ],
+            [
+                "2. Method",
+                "Methodology details on page two.",
+            ],
+            [],  # Empty page
+            [
+                "3. Results",
+                "Benchmark results on page four.",
+            ],
+            [
+                "4. Conclusion",
+                "Concluding remarks on page five.",
+            ],
+        ]
+        _create_synthetic_pdf(pdf_path, pages_lines, title="Single-Pass PDF Parsing Evaluation")
+
+        expected_standalone = parse_pdf(pdf_path)
+
+        opened_docs: list[fitz.Document] = []
+        get_text_modes: list[str] = []
+        orig_open = fitz.open
+        orig_get_text = fitz.Page.get_text
+
+        def counted_open(*args, **kwargs):
+            doc = orig_open(*args, **kwargs)
+            opened_docs.append(doc)
+            return doc
+
+        def counted_get_text(self, option="text", *args, **kwargs):
+            get_text_modes.append(option)
+            return orig_get_text(self, option, *args, **kwargs)
+
+        monkeypatch.setattr(fitz, "open", counted_open)
+        monkeypatch.setattr(fitz.Page, "get_text", counted_get_text)
+        monkeypatch.setattr("paperlab.enrich.pubmed_client.resolve_by_doi", lambda doi, api_key="": None)
+        monkeypatch.setattr("paperlab.enrich.pubmed_client.resolve_by_title", lambda title, api_key="": None)
+
+        canonical = parse_and_persist(project_root, paper_row_id, pdf_path)
+
+        assert len(opened_docs) == 1
+        assert opened_docs[0].is_closed
+        assert len(get_text_modes) == len(pages_lines)
+        assert get_text_modes == ["dict"] * len(pages_lines)
+
+        assert canonical.source == "pymupdf"
+        assert canonical.title == "Single-Pass PDF Parsing Evaluation"
+        assert canonical.abstract == expected_standalone.abstract
+        assert "single-pass dict extraction" in canonical.abstract
+        assert canonical.doi is None
+        assert canonical.arxiv_id is None
+        assert [s.name for s in canonical.sections] == [s.name for s in expected_standalone.sections]
+        assert [s.text for s in canonical.sections] == [s.text for s in expected_standalone.sections]
+        assert canonical.full_text == expected_standalone.full_text
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_parse_and_persist_short_pdf_and_early_return_close_handle(monkeypatch) -> None:
+    import fitz
+
+    from paperlab.cli.init_cmd import init_project
+    from paperlab.parsing.pipeline import parse_and_persist
+
+    project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    project_root.mkdir(parents=True, exist_ok=True)
+    _write_project_files(project_root)
+
+    try:
+        db_path = init_project(project_root)
+
+        # Case 1: Short 1-page PDF (< 2 head pages)
+        short_paper_id = _insert_pending_paper(db_path, "paper-short-1p")
+        short_pdf = project_root / "short_1p.pdf"
+        _create_synthetic_pdf(
+            short_pdf,
+            [
+                [
+                    "Short Note Paper",
+                    "Abstract",
+                    "A concise one-page paper.",
+                    "1. Introduction",
+                    "Short intro body.",
+                ]
+            ],
+            title="Short Note Paper",
+        )
+
+        # Case 2: 5-page arXiv PDF that returns early via DeepXiv after reading head pages
+        arxiv_paper_id = _insert_pending_paper(db_path, "paper-arxiv-5p")
+        arxiv_pdf = project_root / "arxiv_5p.pdf"
+        _create_synthetic_pdf(
+            arxiv_pdf,
+            [
+                ["arXiv:2501.99999", "Title on Page 1"],
+                ["Page 2 text"],
+                ["Page 3 should not be read"],
+                ["Page 4 should not be read"],
+                ["Page 5 should not be read"],
+            ],
+            title="ArXiv Early Return",
+        )
+
+        # Case 3: 5-page biomed PDF that returns early via PMC after reading head pages
+        pmc_paper_id = _insert_pending_paper(db_path, "paper-pmc-5p")
+        pmc_pdf = project_root / "pmc_5p.pdf"
+        _create_synthetic_pdf(
+            pmc_pdf,
+            [
+                ["Nature Medicine", "https://doi.org/10.1038/s41591-026-99999-0"],
+                ["Page 2 biomed text"],
+                ["Page 3 should not be read"],
+                ["Page 4 should not be read"],
+                ["Page 5 should not be read"],
+            ],
+            title="Biomed PMC Early Return",
+        )
+
+        orig_open = fitz.open
+        orig_get_text = fitz.Page.get_text
+        opened_docs: list[fitz.Document] = []
+        get_text_calls = 0
+
+        def counted_open(*args, **kwargs):
+            doc = orig_open(*args, **kwargs)
+            opened_docs.append(doc)
+            return doc
+
+        def counted_get_text(self, *args, **kwargs):
+            nonlocal get_text_calls
+            get_text_calls += 1
+            return orig_get_text(self, *args, **kwargs)
+
+        monkeypatch.setattr(fitz, "open", counted_open)
+        monkeypatch.setattr(fitz.Page, "get_text", counted_get_text)
+        monkeypatch.setattr(
+            "paperlab.enrich.pubmed_client.resolve_by_doi",
+            lambda doi, api_key="": (
+                {
+                    "pmid": "99999999",
+                    "pmcid": "PMC9999999",
+                    "doi": doi,
+                    "journal": "Nature Medicine",
+                    "publication_type": "Journal Article",
+                    "mesh_terms": ["Biomedical"],
+                    "title": "Biomed PMC Early Return",
+                }
+                if doi == "10.1038/s41591-026-99999-0"
+                else None
+            ),
+        )
+        monkeypatch.setattr("paperlab.enrich.pubmed_client.resolve_by_title", lambda title, api_key="": None)
+        monkeypatch.setattr(
+            "paperlab.parsing.pipeline.parse_arxiv_paper",
+            lambda arxiv_id, token=None: _sample_paper(source="deepxiv", arxiv_id=arxiv_id),
+        )
+        monkeypatch.setattr("paperlab.enrich.pmc_client.fetch_fulltext_xml", lambda pmcid: "<article/>")
+        monkeypatch.setattr(
+            "paperlab.enrich.pmc_client.parse_jats_xml",
+            lambda xml_text: _sample_paper(source="pmc"),
+        )
+
+        # Verify short 1-page PDF
+        short_canonical = parse_and_persist(project_root, short_paper_id, short_pdf)
+        assert len(opened_docs) == 1
+        assert opened_docs[0].is_closed
+        assert get_text_calls == 1
+        assert short_canonical.title == "Short Note Paper"
+        assert "concise one-page paper" in short_canonical.abstract
+
+        # Verify arXiv early return reads only first 2 pages and closes handle
+        opened_docs.clear()
+        get_text_calls = 0
+        arxiv_canonical = parse_and_persist(project_root, arxiv_paper_id, arxiv_pdf)
+        assert len(opened_docs) == 1
+        assert opened_docs[0].is_closed
+        assert get_text_calls == 2
+        assert arxiv_canonical.source == "deepxiv"
+        assert arxiv_canonical.arxiv_id == "2501.99999"
+
+        # Verify PMC early return reads only first 2 pages, resolves DOI, and closes handle
+        opened_docs.clear()
+        get_text_calls = 0
+        pmc_canonical = parse_and_persist(project_root, pmc_paper_id, pmc_pdf)
+        assert len(opened_docs) == 1
+        assert opened_docs[0].is_closed
+        assert get_text_calls == 2
+        assert pmc_canonical.source == "pmc"
+        assert pmc_canonical.doi == "10.1038/s41591-026-99999-0"
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
