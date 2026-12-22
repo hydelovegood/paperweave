@@ -313,3 +313,281 @@ def test_run_path_force_reprocesses_done_papers(monkeypatch) -> None:
         assert result.qa == [1]
     finally:
         shutil.rmtree(project_root, ignore_errors=True)
+
+
+def _setup_parsed_papers(project_root: Path, count: int) -> tuple[Path, Path]:
+    from paperlab.cli.ingest_cmd import ingest_path
+    from paperlab.cli.init_cmd import init_project
+
+    imports = project_root / "imports"
+    imports.mkdir(parents=True, exist_ok=True)
+    for idx in range(1, count + 1):
+        (imports / f"paper_{idx}.pdf").write_bytes(f"pdf-{idx}".encode())
+
+    db_path = init_project(project_root)
+    ingest_path(project_root, imports)
+
+    parsed_dir = project_root / "data" / "parsed"
+    parsed_dir.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(db_path) as conn:
+        paper_ids = [row[0] for row in conn.execute("SELECT id FROM papers ORDER BY id").fetchall()]
+        for pid in paper_ids:
+            paper = _fake_paper(f"Paper {pid}")
+            (parsed_dir / f"{pid}.json").write_text(
+                json.dumps(paper.to_dict(), ensure_ascii=False),
+                encoding="utf-8",
+            )
+            conn.execute(
+                "UPDATE papers SET canonical_title = ?, parse_status = 'done' WHERE id = ?",
+                (paper.title, pid),
+            )
+        conn.commit()
+    return db_path, imports
+
+
+def test_run_path_single_paper_runs_summary_and_qa_concurrently_with_identical_outputs(monkeypatch) -> None:
+    import threading
+
+    from paperlab.cli.run_cmd import run_path
+
+    seq_root = _build_project_root()
+    conc_root = _build_project_root()
+
+    try:
+        seq_db, seq_imports = _setup_parsed_papers(seq_root, 1)
+        conc_db, conc_imports = _setup_parsed_papers(conc_root, 1)
+
+        monkeypatch.setattr(
+            "paperlab.llm.summary.call_llm",
+            lambda *args, **kwargs: json.dumps(_sample_summary()),
+        )
+        monkeypatch.setattr(
+            "paperlab.llm.qa.call_llm",
+            lambda *args, **kwargs: json.dumps(_sample_qa()),
+        )
+        seq_result = run_path(seq_root, seq_imports, concurrency=1)
+
+        barrier = threading.Barrier(2, timeout=2.0)
+
+        def concurrent_summary_llm(*args, **kwargs):
+            barrier.wait()
+            return json.dumps(_sample_summary())
+
+        def concurrent_qa_llm(*args, **kwargs):
+            barrier.wait()
+            return json.dumps(_sample_qa())
+
+        monkeypatch.setattr("paperlab.llm.summary.call_llm", concurrent_summary_llm)
+        monkeypatch.setattr("paperlab.llm.qa.call_llm", concurrent_qa_llm)
+        conc_result = run_path(conc_root, conc_imports, concurrency=4)
+
+        assert conc_result.summarized == seq_result.summarized == [1]
+        assert conc_result.qa == seq_result.qa == [1]
+        assert conc_result.summary_exports == seq_result.summary_exports == 1
+        assert conc_result.qa_exports == seq_result.qa_exports == 1
+
+        assert (conc_root / "data" / "exports" / "summary.md").read_text(encoding="utf-8") == (
+            seq_root / "data" / "exports" / "summary.md"
+        ).read_text(encoding="utf-8")
+        assert (conc_root / "data" / "exports" / "QA.md").read_text(encoding="utf-8") == (
+            seq_root / "data" / "exports" / "QA.md"
+        ).read_text(encoding="utf-8")
+
+        with sqlite3.connect(seq_db) as seq_conn, sqlite3.connect(conc_db) as conc_conn:
+            assert (
+                conc_conn.execute("SELECT summary_status, qa_status FROM papers WHERE id = 1").fetchone()
+                == seq_conn.execute("SELECT summary_status, qa_status FROM papers WHERE id = 1").fetchone()
+                == ("done", "done")
+            )
+            assert (
+                conc_conn.execute("SELECT paper_id, version, lang, model_name, summary_json FROM summaries").fetchall()
+                == seq_conn.execute("SELECT paper_id, version, lang, model_name, summary_json FROM summaries").fetchall()
+            )
+            assert (
+                conc_conn.execute(
+                    "SELECT paper_id, version, qa_type, category, depth_level, question, answer_text FROM qa_items"
+                ).fetchall()
+                == seq_conn.execute(
+                    "SELECT paper_id, version, qa_type, category, depth_level, question, answer_text FROM qa_items"
+                ).fetchall()
+            )
+    finally:
+        shutil.rmtree(seq_root, ignore_errors=True)
+        shutil.rmtree(conc_root, ignore_errors=True)
+
+
+def test_run_path_shared_pool_straggler_batch_is_faster_than_serialized_two_stage(monkeypatch) -> None:
+    import time
+
+    from paperlab.cli.qa_cmd import qa_path
+    from paperlab.cli.run_cmd import run_path
+    from paperlab.cli.summarize_cmd import summarize_path
+
+    baseline_root = _build_project_root()
+    shared_root = _build_project_root()
+
+    try:
+        _, _ = _setup_parsed_papers(baseline_root, 4)
+        _, shared_imports = _setup_parsed_papers(shared_root, 4)
+
+        def delayed_summary_llm(*args, **kwargs):
+            user_prompt = kwargs.get("user_prompt", "")
+            # Paper 4 is the slow straggler (0.40s); papers 1-3 are fast (0.02s)
+            if "Paper 4" in user_prompt:
+                time.sleep(0.40)
+            else:
+                time.sleep(0.02)
+            return json.dumps(_sample_summary())
+
+        def delayed_qa_llm(*args, **kwargs):
+            user_prompt = kwargs.get("user_prompt", "")
+            if "Paper 4" in user_prompt:
+                time.sleep(0.40)
+            else:
+                time.sleep(0.02)
+            return json.dumps(_sample_qa())
+
+        # Include paper title in user prompts so the fake LLM knows which paper it is handling
+        for root in (baseline_root, shared_root):
+            (root / "configs" / "prompts" / "summary_user_v1.txt").write_text("{paper_title}", encoding="utf-8")
+            (root / "configs" / "prompts" / "qa_user_v1.txt").write_text("{paper_title}", encoding="utf-8")
+
+        monkeypatch.setattr("paperlab.llm.summary.call_llm", delayed_summary_llm)
+        monkeypatch.setattr("paperlab.llm.qa.call_llm", delayed_qa_llm)
+
+        from paperlab.cli.export_cmd import export_qa_cmd, export_summary_cmd
+        from paperlab.cli.ingest_cmd import ingest_path
+        from paperlab.cli.parse_cmd import parse_path
+
+        baseline_imports = baseline_root / "imports"
+
+        t0 = time.perf_counter()
+        ingest_path(baseline_root, baseline_imports)
+        parse_path(baseline_root, changed=True, all_=False)
+        base_sum = summarize_path(baseline_root, concurrency=4)
+        base_qa = qa_path(baseline_root, concurrency=4)
+        export_summary_cmd(baseline_root)
+        export_qa_cmd(baseline_root)
+        two_stage_elapsed = time.perf_counter() - t0
+
+        t1 = time.perf_counter()
+        shared_result = run_path(shared_root, shared_imports, concurrency=4)
+        shared_elapsed = time.perf_counter() - t1
+
+        assert base_sum == [1, 2, 3, 4]
+        assert base_qa == [1, 2, 3, 4]
+        assert shared_result.summarized == [1, 2, 3, 4]
+        assert shared_result.qa == [1, 2, 3, 4]
+        assert shared_result.summary_exports == 4
+        assert shared_result.qa_exports == 4
+        assert two_stage_elapsed / shared_elapsed >= 1.5
+    finally:
+        shutil.rmtree(baseline_root, ignore_errors=True)
+        shutil.rmtree(shared_root, ignore_errors=True)
+
+
+@pytest.mark.parametrize("mode", ["summarize", "qa", "run"])
+def test_fail_fast_cancels_queued_papers(monkeypatch, mode: str) -> None:
+    import threading
+    import time
+
+    from paperlab.cli.qa_cmd import qa_path
+    from paperlab.cli.run_cmd import run_path
+    from paperlab.cli.summarize_cmd import summarize_path
+
+    project_root = _build_project_root()
+
+    try:
+        _, imports = _setup_parsed_papers(project_root, 6)
+        (project_root / "configs" / "prompts" / "summary_user_v1.txt").write_text("{paper_title}", encoding="utf-8")
+        (project_root / "configs" / "prompts" / "qa_user_v1.txt").write_text("{paper_title}", encoding="utf-8")
+
+        lock = threading.Lock()
+        started_calls: list[str] = []
+
+        def fake_llm(*args, **kwargs):
+            prompt = kwargs.get("user_prompt", "")
+            with lock:
+                started_calls.append(prompt)
+            if "Paper 1" in prompt:
+                raise ValueError("simulated LLM outage")
+            time.sleep(0.12)
+            return json.dumps(_sample_summary() if mode == "summarize" else _sample_qa())
+
+        if mode == "summarize":
+            monkeypatch.setattr("paperlab.llm.summary.call_llm", fake_llm)
+            with pytest.raises(ValueError, match="simulated LLM outage"):
+                summarize_path(project_root, fail_fast=True, concurrency=2)
+            assert len(started_calls) < 6
+        elif mode == "qa":
+            monkeypatch.setattr("paperlab.llm.qa.call_llm", fake_llm)
+            with pytest.raises(ValueError, match="simulated LLM outage"):
+                qa_path(project_root, fail_fast=True, concurrency=2)
+            assert len(started_calls) < 6
+        else:
+            def fake_summary(*args, **kwargs):
+                prompt = kwargs.get("user_prompt", "")
+                with lock:
+                    started_calls.append(f"summary:{prompt}")
+                if "Paper 1" in prompt:
+                    raise ValueError("simulated LLM outage")
+                time.sleep(0.12)
+                return json.dumps(_sample_summary())
+
+            def fake_qa(*args, **kwargs):
+                prompt = kwargs.get("user_prompt", "")
+                with lock:
+                    started_calls.append(f"qa:{prompt}")
+                time.sleep(0.12)
+                return json.dumps(_sample_qa())
+
+            monkeypatch.setattr("paperlab.llm.summary.call_llm", fake_summary)
+            monkeypatch.setattr("paperlab.llm.qa.call_llm", fake_qa)
+            with pytest.raises(ValueError, match="simulated LLM outage"):
+                run_path(project_root, imports, fail_fast=True, concurrency=2)
+            assert len(started_calls) < 6
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_run_path_concurrent_fail_fast_false_completes_remaining_and_marks_failed(monkeypatch) -> None:
+    from paperlab.cli.run_cmd import run_path
+
+    project_root = _build_project_root()
+
+    try:
+        db_path, imports = _setup_parsed_papers(project_root, 3)
+        (project_root / "configs" / "prompts" / "summary_user_v1.txt").write_text("{paper_title}", encoding="utf-8")
+        (project_root / "configs" / "prompts" / "qa_user_v1.txt").write_text("{paper_title}", encoding="utf-8")
+
+        def flaky_summary(*args, **kwargs):
+            if "Paper 2" in kwargs.get("user_prompt", ""):
+                raise ValueError("bad summary json")
+            return json.dumps(_sample_summary())
+
+        def flaky_qa(*args, **kwargs):
+            if "Paper 3" in kwargs.get("user_prompt", ""):
+                raise ValueError("bad qa json")
+            return json.dumps(_sample_qa())
+
+        monkeypatch.setattr("paperlab.llm.summary.call_llm", flaky_summary)
+        monkeypatch.setattr("paperlab.llm.qa.call_llm", flaky_qa)
+
+        result = run_path(project_root, imports, fail_fast=False, concurrency=2)
+
+        assert result.summarized == [1, 3]
+        assert result.qa == [1, 2]
+        assert result.summary_exports == 2
+        assert result.qa_exports == 2
+
+        with sqlite3.connect(db_path) as conn:
+            statuses = conn.execute(
+                "SELECT id, summary_status, qa_status FROM papers ORDER BY id"
+            ).fetchall()
+        assert statuses == [
+            (1, "done", "done"),
+            (2, "failed", "done"),
+            (3, "done", "failed"),
+        ]
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)

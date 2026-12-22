@@ -55,3 +55,32 @@ def test_client_cache_key_does_not_store_raw_api_key(monkeypatch):
 
     assert created[0]["api_key"] == raw_key
     assert all(raw_key not in cache_key for cache_key in llm_client._client_cache)
+
+
+def test_get_client_cold_start_concurrency_instantiates_once(monkeypatch):
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    from paperlab.llm import client as llm_client
+
+    created = []
+    barrier = threading.Barrier(4, timeout=5.0)
+
+    class FakeOpenAI:
+        def __init__(self, **kwargs):
+            time.sleep(0.05)
+            created.append(kwargs)
+
+    llm_client._client_cache.clear()
+    monkeypatch.setattr("openai.OpenAI", FakeOpenAI)
+
+    def worker():
+        barrier.wait()
+        return llm_client._get_client("concurrent-key", "https://example.test/v1", max_retries=2)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        clients = list(pool.map(lambda _: worker(), range(4)))
+
+    assert len(created) == 1
+    assert len({id(c) for c in clients}) == 1

@@ -3,26 +3,32 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import threading
 
 _client_cache: dict[str, object] = {}
+_client_cache_lock = threading.Lock()
 
 REQUEST_TIMEOUT_SECONDS = 300
 
 
 def _get_client(api_key: str, base_url: str, max_retries: int = 2):
-    from openai import OpenAI
-
     key_fingerprint = hashlib.sha256(api_key.encode("utf-8")).hexdigest()
     cache_key = f"{key_fingerprint}:{base_url}:{max_retries}"
     client = _client_cache.get(cache_key)
-    if client is None:
-        client = OpenAI(
-            api_key=api_key,
-            base_url=base_url,
-            max_retries=max_retries,
-            timeout=REQUEST_TIMEOUT_SECONDS,
-        )
-        _client_cache[cache_key] = client
+    if client is not None:
+        return client
+    with _client_cache_lock:
+        client = _client_cache.get(cache_key)
+        if client is None:
+            from openai import OpenAI
+
+            client = OpenAI(
+                api_key=api_key,
+                base_url=base_url,
+                max_retries=max_retries,
+                timeout=REQUEST_TIMEOUT_SECONDS,
+            )
+            _client_cache[cache_key] = client
     return client
 
 
