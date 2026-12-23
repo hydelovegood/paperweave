@@ -127,6 +127,11 @@ def _mark_pending(db_path: Path, paper_ids: list[int]) -> None:
 def _select_all_parsed(db_path: Path) -> list[int]:
     with db_connection(db_path) as conn:
         rows = conn.execute(
-            "SELECT id FROM papers WHERE parse_status = 'done' ORDER BY id"
+            """
+            SELECT id FROM papers
+            WHERE parse_status = 'done'
+              AND EXISTS (SELECT 1 FROM paper_files pf WHERE pf.paper_id = papers.id)
+            ORDER BY id
+            """
         ).fetchall()
     return [row[0] for row in rows]
