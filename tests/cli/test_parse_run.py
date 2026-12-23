@@ -611,19 +611,19 @@ def test_run_path_shared_pool_straggler_batch_is_faster_than_serialized_two_stag
 
         def delayed_summary_llm(*args, **kwargs):
             user_prompt = kwargs.get("user_prompt", "")
-            # Paper 4 is the slow straggler (0.60s); papers 1-3 are fast (0.02s)
+            # Paper 4 is the slow straggler (1.50s); papers 1-3 are fast (0.01s)
             if "Paper 4" in user_prompt:
-                time.sleep(0.60)
+                time.sleep(1.50)
             else:
-                time.sleep(0.02)
+                time.sleep(0.01)
             return json.dumps(_sample_summary())
 
         def delayed_qa_llm(*args, **kwargs):
             user_prompt = kwargs.get("user_prompt", "")
             if "Paper 4" in user_prompt:
-                time.sleep(0.60)
+                time.sleep(1.50)
             else:
-                time.sleep(0.02)
+                time.sleep(0.01)
             return json.dumps(_sample_qa())
 
         # Include paper title in user prompts so the fake LLM knows which paper it is handling
