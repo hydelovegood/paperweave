@@ -291,6 +291,12 @@ def test_run_path_force_reprocesses_done_papers(monkeypatch) -> None:
         def fake_parse(project_root_arg, paper_id, input_path, deepxiv_token=None):
             nonlocal parse_calls
             parse_calls += 1
+            with sqlite3.connect(Path(project_root_arg) / "db" / "papers.db") as conn:
+                conn.execute(
+                    "UPDATE papers SET parse_status = 'done' WHERE id = ?",
+                    (paper_id,),
+                )
+                conn.commit()
             return _fake_paper("Done Paper")
 
         monkeypatch.setattr("paperlab.cli.parse_cmd.parse_and_persist", fake_parse)
@@ -311,5 +317,291 @@ def test_run_path_force_reprocesses_done_papers(monkeypatch) -> None:
         assert result.parse.completed == [1]
         assert result.summarized == [1]
         assert result.qa == [1]
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_parse_and_run_cli_concurrency_options() -> None:
+    runner = CliRunner()
+
+    parse_help = runner.invoke(cli, ["parse", "--help"])
+    run_help = runner.invoke(cli, ["run", "--help"])
+
+    assert parse_help.exit_code == 0
+    assert "--concurrency" in parse_help.output
+    assert "default: 1" in parse_help.output
+    assert run_help.exit_code == 0
+    assert "--concurrency" in run_help.output
+    assert "parse, summary, and QA" in run_help.output
+
+    bad_zero = runner.invoke(cli, ["parse", "/tmp/nonexistent", "--concurrency", "0"])
+    bad_neg = runner.invoke(cli, ["parse", "/tmp/nonexistent", "--concurrency", "-2"])
+    bad_run = runner.invoke(cli, ["run", "/tmp/nonexistent", "/tmp/pdfs", "--concurrency", "0"])
+    assert bad_zero.exit_code != 0
+    assert bad_neg.exit_code != 0
+    assert bad_run.exit_code != 0
+
+    from paperlab.cli.parse_cmd import parse_path
+
+    with pytest.raises(ValueError, match="concurrency"):
+        parse_path("/tmp/nonexistent", concurrency=0)
+
+
+def test_run_path_forwards_concurrency_to_parse_path(monkeypatch) -> None:
+    captured: dict[str, int] = {}
+
+    from paperlab.cli.parse_cmd import ParseResult
+    from paperlab.ingest.registry import IngestResult
+
+    monkeypatch.setattr(
+        "paperlab.cli.run_cmd.ingest_path",
+        lambda *args, **kwargs: IngestResult(discovered=0, registered=0, updated=0, skipped_duplicates=0),
+    )
+
+    def fake_parse_path(*args, **kwargs):
+        captured["parse"] = kwargs["concurrency"]
+        return ParseResult(completed=[], failed=[])
+
+    def fake_summarize_path(*args, **kwargs):
+        captured["summarize"] = kwargs["concurrency"]
+        return []
+
+    def fake_qa_path(*args, **kwargs):
+        captured["qa"] = kwargs["concurrency"]
+        return []
+
+    monkeypatch.setattr("paperlab.cli.run_cmd.parse_path", fake_parse_path)
+    monkeypatch.setattr("paperlab.cli.run_cmd.summarize_path", fake_summarize_path)
+    monkeypatch.setattr("paperlab.cli.run_cmd.qa_path", fake_qa_path)
+    monkeypatch.setattr("paperlab.cli.run_cmd.export_summary_cmd", lambda *args, **kwargs: 0)
+    monkeypatch.setattr("paperlab.cli.run_cmd.export_qa_cmd", lambda *args, **kwargs: 0)
+
+    from paperlab.cli.run_cmd import run_path
+
+    run_path("/tmp/proj", "/tmp/pdfs", concurrency=4)
+
+    assert captured == {"parse": 4, "summarize": 4, "qa": 4}
+
+
+def test_parse_path_parallel_matches_sequential_output_and_ordering(monkeypatch) -> None:
+    import threading
+    import time
+
+    from paperlab.cli.ingest_cmd import ingest_path
+    from paperlab.cli.init_cmd import init_project
+    from paperlab.cli.parse_cmd import parse_path
+
+    def run_with_concurrency(concurrency: int) -> tuple[list[int], dict[int, dict], list[tuple], int]:
+        project_root = _build_project_root()
+        imports = project_root / "imports"
+        imports.mkdir(parents=True)
+        for idx in range(10):
+            (imports / f"paper_{idx:02d}.pdf").write_bytes(f"pdf-{idx}".encode())
+
+        try:
+            db_path = init_project(project_root)
+            ingest_path(project_root, imports)
+
+            lock = threading.Lock()
+            active = 0
+            max_active = 0
+
+            def fake_head(path, max_pages=2):
+                stem = Path(path).stem
+                num = int(stem.split("_")[1])
+                return f"Parallel Test Paper {num}\narXiv:2501.000{num:02d} [cs.LG]"
+
+            def fake_deepxiv(arxiv_id: str, token: str | None = None):
+                nonlocal active, max_active
+                with lock:
+                    active += 1
+                    max_active = max(max_active, active)
+                try:
+                    time.sleep(0.02)
+                    return CanonicalPaper(
+                        source="deepxiv",
+                        paper_id=f"paper-{arxiv_id}",
+                        title=f"Title {arxiv_id}",
+                        authors=[{"name": "Author"}],
+                        abstract=f"Abstract {arxiv_id}",
+                        year=2025,
+                        venue="arXiv",
+                        doi=None,
+                        arxiv_id=arxiv_id,
+                        sections=[CanonicalSection(name="Intro", text=f"Text {arxiv_id}", order=1)],
+                        references_raw=[],
+                        full_text=f"Text {arxiv_id}",
+                        parse_quality=1.0,
+                    )
+                finally:
+                    with lock:
+                        active -= 1
+
+            monkeypatch.setattr("paperlab.enrich.biomed_pre_enrich.read_pdf_head_text", fake_head)
+            monkeypatch.setattr("paperlab.parsing.pipeline.read_pdf_head_text", fake_head)
+            monkeypatch.setattr("paperlab.parsing.pipeline.parse_arxiv_paper", fake_deepxiv)
+
+            result = parse_path(project_root, all_=True, concurrency=concurrency)
+            assert result.failed == []
+
+            parsed_dir = project_root / "data" / "parsed"
+            parsed_jsons = {
+                pid: json.loads((parsed_dir / f"{pid}.json").read_text(encoding="utf-8"))
+                for pid in result.completed
+            }
+            with sqlite3.connect(db_path) as conn:
+                rows = conn.execute(
+                    "SELECT id, canonical_title, arxiv_id, parse_status FROM papers ORDER BY id"
+                ).fetchall()
+            return result.completed, parsed_jsons, rows, max_active
+        finally:
+            shutil.rmtree(project_root, ignore_errors=True)
+
+    seq_ids, seq_jsons, seq_rows, seq_max_active = run_with_concurrency(1)
+    par_ids, par_jsons, par_rows, par_max_active = run_with_concurrency(4)
+
+    assert seq_max_active == 1
+    assert par_max_active > 1
+    assert par_ids == seq_ids
+    assert par_jsons == seq_jsons
+    assert par_rows == seq_rows
+
+
+def test_parse_path_parallel_partial_failure_non_fail_fast(monkeypatch) -> None:
+    import time
+
+    from paperlab.cli.ingest_cmd import ingest_path
+    from paperlab.cli.init_cmd import init_project
+    from paperlab.cli.parse_cmd import parse_path
+
+    project_root = _build_project_root()
+    imports = project_root / "imports"
+    imports.mkdir(parents=True)
+    for idx in range(6):
+        (imports / f"p_{idx}.pdf").write_bytes(f"p-{idx}".encode())
+
+    try:
+        db_path = init_project(project_root)
+        ingest_path(project_root, imports)
+
+        def fake_parse(project_root_arg, paper_id, input_path, deepxiv_token=None):
+            time.sleep(0.01)
+            if paper_id in {2, 5}:
+                raise RuntimeError(f"corrupt pdf {paper_id}")
+            with sqlite3.connect(Path(project_root_arg) / "db" / "papers.db") as conn:
+                conn.execute("UPDATE papers SET parse_status = 'done' WHERE id = ?", (paper_id,))
+                conn.commit()
+            return _fake_paper(f"Paper {paper_id}")
+
+        monkeypatch.setattr("paperlab.cli.parse_cmd.parse_and_persist", fake_parse)
+
+        result = parse_path(project_root, all_=True, concurrency=4, fail_fast=False)
+
+        assert result.completed == [1, 3, 4, 6]
+        assert result.failed == [2, 5]
+
+        with sqlite3.connect(db_path) as conn:
+            statuses = dict(conn.execute("SELECT id, parse_status FROM papers ORDER BY id").fetchall())
+        assert statuses == {1: "done", 2: "failed", 3: "done", 4: "done", 5: "failed", 6: "done"}
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_parse_path_parallel_fail_fast_stops_scheduling_and_raises(monkeypatch) -> None:
+    import threading
+    import time
+
+    from paperlab.cli.ingest_cmd import ingest_path
+    from paperlab.cli.init_cmd import init_project
+    from paperlab.cli.parse_cmd import parse_path
+
+    project_root = _build_project_root()
+    imports = project_root / "imports"
+    imports.mkdir(parents=True)
+    for idx in range(8):
+        (imports / f"f_{idx}.pdf").write_bytes(f"f-{idx}".encode())
+
+    try:
+        db_path = init_project(project_root)
+        ingest_path(project_root, imports)
+
+        started: list[int] = []
+        lock = threading.Lock()
+
+        def fake_parse(project_root_arg, paper_id, input_path, deepxiv_token=None):
+            with lock:
+                started.append(paper_id)
+            if paper_id == 1:
+                raise RuntimeError("boom on paper 1")
+            time.sleep(0.05)
+            return _fake_paper(f"Paper {paper_id}")
+
+        monkeypatch.setattr("paperlab.cli.parse_cmd.parse_and_persist", fake_parse)
+
+        with pytest.raises(RuntimeError, match="boom on paper 1"):
+            parse_path(project_root, all_=True, concurrency=2, fail_fast=True)
+
+        # With concurrency=2 and immediate failure on paper 1, only the initial window should start
+        assert len(started) <= 2
+
+        with sqlite3.connect(db_path) as conn:
+            status_1 = conn.execute("SELECT parse_status FROM papers WHERE id = 1").fetchone()[0]
+        assert status_1 == "failed"
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_parse_path_consolidates_sqlite_connections_and_avoids_duplicate_done_update(monkeypatch) -> None:
+    from paperlab.cli.ingest_cmd import ingest_path
+    from paperlab.cli.init_cmd import init_project
+    from paperlab.cli.parse_cmd import parse_path
+    from paperlab.storage import db as db_mod
+
+    project_root = _build_project_root()
+    imports = project_root / "imports"
+    imports.mkdir(parents=True)
+    num_papers = 10
+    for idx in range(num_papers):
+        (imports / f"cs_{idx:02d}.pdf").write_bytes(f"cs-{idx}".encode())
+
+    try:
+        init_project(project_root)
+        ingest_path(project_root, imports)
+
+        monkeypatch.setattr(
+            "paperlab.enrich.biomed_pre_enrich.read_pdf_head_text",
+            lambda path, max_pages=2: f"CS Paper {Path(path).stem}\narXiv:2501.100{Path(path).stem[-2:]} [cs.AI]",
+        )
+        monkeypatch.setattr(
+            "paperlab.parsing.pipeline.parse_arxiv_paper",
+            lambda arxiv_id, token=None: _fake_paper(f"Paper {arxiv_id}"),
+        )
+
+        orig_connect = sqlite3.connect
+        connect_count = 0
+        done_updates = 0
+
+        class _TracingConnection(sqlite3.Connection):
+            def execute(self, sql, *args, **kwargs):
+                nonlocal done_updates
+                if "parse_status = 'done'" in sql:
+                    done_updates += 1
+                return super().execute(sql, *args, **kwargs)
+
+        def counting_connect(*args, **kwargs):
+            nonlocal connect_count
+            connect_count += 1
+            kwargs.setdefault("factory", _TracingConnection)
+            return orig_connect(*args, **kwargs)
+
+        monkeypatch.setattr(db_mod.sqlite3, "connect", counting_connect)
+
+        result = parse_path(project_root, all_=True, concurrency=4)
+
+        assert len(result.completed) == num_papers
+        assert result.failed == []
+        # 1 batch setup connection + 1 persist connection per paper = 11 total (<= 2 per paper)
+        assert connect_count <= num_papers * 2
+        assert done_updates == num_papers
     finally:
         shutil.rmtree(project_root, ignore_errors=True)
