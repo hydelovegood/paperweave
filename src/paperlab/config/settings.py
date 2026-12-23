@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import errno
 import os
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -15,6 +17,12 @@ REQUIRED_PROMPT_FILES = (
     "summary_user_v1.txt",
     "qa_system_v1.txt",
     "qa_user_v1.txt",
+)
+OPTIONAL_BIOMED_PROMPT_FILES = (
+    "summary_biomed_v1.txt",
+    "summary_biomed_user_v1.txt",
+    "qa_biomed_v1.txt",
+    "qa_biomed_user_v1.txt",
 )
 
 
@@ -105,6 +113,12 @@ def load_settings(
         qa_system=_load_prompt_file(root, "qa_system_v1.txt", required=require_prompts),
         qa_user=_load_prompt_file(root, "qa_user_v1.txt", required=require_prompts),
     )
+    for optional_prompt in OPTIONAL_BIOMED_PROMPT_FILES:
+        _load_prompt_file(root, optional_prompt, required=False)
+
+    export_config = config_data.get("export") or {}
+    if not isinstance(export_config, dict):
+        raise ValueError(f"Config 'export' section must be a mapping: {config_file}")
 
     return PaperLabSettings(
         root_dir=root,
@@ -134,8 +148,8 @@ def load_settings(
             download_oa_only=_as_bool(config_data["citations"]["download_oa_only"]),
         ),
         export=ExportSettings(
-            summary_file=_as_path(config_data["export"]["summary_file"]),
-            qa_file=_as_path(config_data["export"]["qa_file"]),
+            summary_file=_as_path(export_config.get("summary_file") or "data/exports/summary.md"),
+            qa_file=_as_path(export_config.get("qa_file") or "data/exports/QA.md"),
         ),
         secrets=SecretSettings(
             deepxiv_token=merged_env.get("DEEPXIV_TOKEN", ""),
@@ -164,13 +178,110 @@ def _load_env_file(path: Path) -> dict[str, str]:
     return {k: v for k, v in dotenv_values(path).items() if v is not None}
 
 
+def _prompt_display_path(root: Path, candidate: Path, prompt_ref: Path | str) -> str:
+    try:
+        return candidate.relative_to(root).as_posix()
+    except ValueError:
+        return Path(prompt_ref).as_posix()
+
+
+def validate_prompt_path(project_root: Path | str, prompt_ref: Path | str) -> Path:
+    root = Path(project_root).expanduser().resolve()
+    configs_dir = root / "configs"
+    prompts_dir = configs_dir / "prompts"
+
+    if configs_dir.is_symlink():
+        raise ValueError("Prompt directory must not be a symlink: configs")
+    if configs_dir.exists() and not configs_dir.is_dir():
+        raise ValueError("Prompt directory parent is not a directory: configs")
+    if prompts_dir.is_symlink():
+        raise ValueError("Prompt directory must not be a symlink: configs/prompts")
+    if prompts_dir.exists() and not prompts_dir.is_dir():
+        raise ValueError("Prompt directory is not a directory: configs/prompts")
+
+    ref_path = Path(prompt_ref)
+    if ref_path.is_absolute():
+        candidate = ref_path
+    elif ref_path.parts[:2] == ("configs", "prompts"):
+        candidate = root / ref_path
+    else:
+        candidate = prompts_dir / ref_path
+
+    display_path = _prompt_display_path(root, candidate, prompt_ref)
+
+    try:
+        rel_under_prompts = candidate.relative_to(prompts_dir)
+    except ValueError:
+        rel_under_prompts = None
+
+    if rel_under_prompts is not None:
+        current = prompts_dir
+        for part in rel_under_prompts.parts:
+            if part in ("", "."):
+                continue
+            if part == "..":
+                raise ValueError(f"Prompt path escapes prompt directory: {display_path}")
+            current = current / part
+            if current.is_symlink():
+                raise ValueError(f"Prompt path must not be a symlink: {display_path}")
+    elif candidate.is_symlink():
+        raise ValueError(f"Prompt path must not be a symlink: {display_path}")
+
+    resolved_prompts_dir = prompts_dir.resolve(strict=False)
+    if not candidate.resolve(strict=False).is_relative_to(resolved_prompts_dir):
+        raise ValueError(f"Prompt path escapes prompt directory: {display_path}")
+
+    try:
+        st = os.lstat(candidate)
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(f"Missing required prompt file: {display_path}") from exc
+
+    if stat.S_ISLNK(st.st_mode):
+        raise ValueError(f"Prompt path must not be a symlink: {display_path}")
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"Prompt path must be a regular file: {display_path}")
+
+    resolved_prompts_dir = prompts_dir.resolve(strict=True)
+    resolved_candidate = candidate.resolve(strict=True)
+    if not resolved_candidate.is_relative_to(resolved_prompts_dir):
+        raise ValueError(f"Prompt path escapes prompt directory: {display_path}")
+
+    return resolved_candidate
+
+
+def read_prompt_file(project_root: Path | str, prompt_ref: Path | str) -> str:
+    root = Path(project_root).expanduser().resolve()
+    resolved_path = validate_prompt_path(root, prompt_ref)
+    display_path = _prompt_display_path(root, resolved_path, prompt_ref)
+
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(resolved_path, flags)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ValueError(f"Prompt path must not be a symlink: {display_path}") from exc
+        raise
+
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"Prompt path must be a regular file: {display_path}")
+        with os.fdopen(fd, "r", encoding="utf-8") as handle:
+            fd = -1
+            return handle.read()
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
 def _load_prompt_file(root: Path, filename: str, *, required: bool) -> Path | None:
-    prompt_path = root / "configs" / "prompts" / filename
-    if not prompt_path.exists():
+    try:
+        validated = validate_prompt_path(root, filename)
+    except FileNotFoundError:
         if required:
-            raise FileNotFoundError(f"Missing required prompt file: {prompt_path}")
+            raise
         return None
-    return prompt_path.relative_to(root)
+    return validated.relative_to(root)
 
 
 def _as_path(value: Any) -> Path:
