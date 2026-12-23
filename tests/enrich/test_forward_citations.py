@@ -602,3 +602,190 @@ def test_track_citations_deduplicates_without_doi_by_openalex_id(monkeypatch):
         assert paper_count == 1
     finally:
         shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_track_forward_citations_batches_connections_and_decouples_unpaywall(monkeypatch):
+    project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    project_root.mkdir(parents=True, exist_ok=True)
+    _write_project_files(project_root)
+    (project_root / ".env").write_text("UNPAYWALL_EMAIL=test@example.com\n", encoding="utf-8")
+
+    try:
+        from contextlib import contextmanager
+
+        from paperlab.cli.init_cmd import init_project
+        from paperlab.storage import db as db_mod
+
+        db_path = init_project(project_root)
+        paper_id = _insert_classic_paper(db_path, doi="10.1234/classic")
+
+        many_citations = [
+            {
+                "openalex_id": f"https://openalex.org/W{10000 + i}",
+                "doi": f"10.1234/citing-{i}",
+                "title": f"Citing Paper {i}",
+                "year": 2024 + (i % 2),
+                "is_oa": i % 2 == 0,
+                "oa_url": f"https://example.com/citing-{i}.pdf" if i % 2 == 0 else None,
+            }
+            for i in range(10)
+        ]
+
+        monkeypatch.setattr(
+            "paperlab.enrich.forward_citations.openalex.resolve_by_doi",
+            lambda doi, mailto="": _sample_resolved(),
+        )
+        monkeypatch.setattr(
+            "paperlab.enrich.forward_citations.openalex.get_forward_citations",
+            lambda *a, **kw: [dict(item) for item in many_citations],
+        )
+        monkeypatch.setattr(
+            "paperlab.enrich.forward_citations.pubmed.resolve_by_doi",
+            lambda *a, **kw: None,
+        )
+        monkeypatch.setattr(
+            "paperlab.enrich.forward_citations.pubmed.resolve_by_title",
+            lambda *a, **kw: None,
+        )
+        monkeypatch.setattr(
+            "paperlab.enrich.forward_citations.s2.resolve_by_arxiv",
+            lambda *a, **kw: None,
+        )
+        monkeypatch.setattr(
+            "paperlab.enrich.forward_citations.s2.resolve_by_doi",
+            lambda *a, **kw: None,
+        )
+        monkeypatch.setattr(
+            "paperlab.enrich.forward_citations.s2.resolve_by_title",
+            lambda *a, **kw: None,
+        )
+        monkeypatch.setattr(
+            "paperlab.enrich.forward_citations.crossref.resolve_by_doi",
+            lambda *a, **kw: None,
+        )
+        monkeypatch.setattr(
+            "paperlab.enrich.forward_citations.crossref.resolve_by_title",
+            lambda *a, **kw: None,
+        )
+
+        connect_calls = 0
+        real_connect = sqlite3.connect
+
+        def counting_connect(*args, **kwargs):
+            nonlocal connect_calls
+            connect_calls += 1
+            return real_connect(*args, **kwargs)
+
+        active_transactions = 0
+        real_db_connection = db_mod.db_connection
+
+        @contextmanager
+        def tracking_db_connection(path):
+            nonlocal active_transactions
+            with real_db_connection(path) as conn:
+                active_transactions += 1
+                try:
+                    yield conn
+                finally:
+                    active_transactions -= 1
+
+        unpaywall_calls: list[tuple[str, int]] = []
+
+        def fake_check_oa(doi, email):
+            unpaywall_calls.append((doi, active_transactions))
+            assert active_transactions == 0, "unpaywall.check_oa must not run inside an open DB transaction"
+            return {"is_oa": True, "oa_url": f"https://oa.example.com/{doi}.pdf"}
+
+        monkeypatch.setattr("paperlab.storage.db.sqlite3.connect", counting_connect)
+        monkeypatch.setattr("paperlab.enrich.forward_citations.db_connection", tracking_db_connection)
+        monkeypatch.setattr("paperlab.enrich.forward_citations.unpaywall.check_oa", fake_check_oa)
+
+        citing_ids = track_forward_citations(project_root, paper_id)
+
+        assert len(citing_ids) == 10
+        assert connect_calls <= 2, f"Expected at most 2 sqlite3.connect calls, got {connect_calls}"
+        assert len(unpaywall_calls) == 5
+        assert all(tx_depth == 0 for _, tx_depth in unpaywall_calls)
+
+        with real_connect(db_path) as conn:
+            edges = conn.execute("SELECT COUNT(*) FROM citation_edges WHERE cited_paper_id = ?", (paper_id,)).fetchone()[0]
+            oa_links = conn.execute("SELECT COUNT(*) FROM external_links WHERE link_type = 'oa_pdf'").fetchone()[0]
+            status = conn.execute(
+                "SELECT enrich_status, citation_status FROM papers WHERE id = ?",
+                (paper_id,),
+            ).fetchone()
+            task = conn.execute(
+                "SELECT status FROM task_runs WHERE task_name = 'citations' AND target_id = ? ORDER BY id DESC LIMIT 1",
+                (str(paper_id),),
+            ).fetchone()
+
+        assert edges == 10
+        assert oa_links == 10
+        assert status == ("done", "done")
+        assert task == ("done",)
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_track_forward_citations_rolls_back_mid_loop_db_error(monkeypatch):
+    project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    project_root.mkdir(parents=True, exist_ok=True)
+    _write_project_files(project_root)
+
+    try:
+        import pytest
+
+        from paperlab.cli.init_cmd import init_project
+        from paperlab.enrich import forward_citations as fc_mod
+
+        db_path = init_project(project_root)
+        paper_id = _insert_classic_paper(db_path, doi="10.1234/classic")
+
+        monkeypatch.setattr(
+            "paperlab.enrich.forward_citations._resolve",
+            lambda *a, **kw: _sample_resolved(),
+        )
+        monkeypatch.setattr(
+            "paperlab.enrich.forward_citations._fetch_citations",
+            lambda *a, **kw: [
+                {"doi": "10.1234/c1", "title": "C1", "year": 2024, "is_oa": True, "oa_url": "https://a.pdf", "_source": "openalex"},
+                {"doi": "10.1234/c2", "title": "C2", "year": 2024, "is_oa": True, "oa_url": "https://b.pdf", "_source": "openalex"},
+            ],
+        )
+
+        real_create_edge = fc_mod._create_citation_edge
+        edge_calls = 0
+
+        def failing_create_edge(conn, citing_id, cited_id, source):
+            nonlocal edge_calls
+            edge_calls += 1
+            if edge_calls == 2:
+                raise sqlite3.OperationalError("simulated mid-loop failure")
+            return real_create_edge(conn, citing_id, cited_id, source)
+
+        monkeypatch.setattr("paperlab.enrich.forward_citations._create_citation_edge", failing_create_edge)
+
+        with pytest.raises(sqlite3.OperationalError, match="simulated mid-loop failure"):
+            track_forward_citations(project_root, paper_id)
+
+        with sqlite3.connect(db_path) as conn:
+            total_papers = conn.execute("SELECT COUNT(*) FROM papers").fetchone()[0]
+            total_edges = conn.execute("SELECT COUNT(*) FROM citation_edges").fetchone()[0]
+            total_links = conn.execute("SELECT COUNT(*) FROM external_links").fetchone()[0]
+            paper_row = conn.execute(
+                "SELECT citation_status, openalex_id FROM papers WHERE id = ?",
+                (paper_id,),
+            ).fetchone()
+            task_row = conn.execute(
+                "SELECT status FROM task_runs WHERE task_name = 'citations' AND target_id = ? ORDER BY id DESC LIMIT 1",
+                (str(paper_id),),
+            ).fetchone()
+
+        assert total_papers == 1, "Partial citing paper stubs should be rolled back"
+        assert total_edges == 0
+        assert total_links == 0
+        assert paper_row == ("failed", None)
+        assert task_row == ("failed",)
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+

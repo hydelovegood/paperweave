@@ -14,13 +14,14 @@ _indexed_paths: set[Path] = set()
 
 def _ensure_indexes(conn: sqlite3.Connection) -> None:
     # Once per process per path: upgrades databases created before the indexes
-    # existed. Skipped silently for databases that predate init (no tables yet).
-    try:
-        for statement in INDEX_STATEMENTS:
+    # existed. Skipped silently for databases that predate init (no tables yet)
+    # or predate migrated columns such as `pmid`.
+    for statement in INDEX_STATEMENTS:
+        try:
             conn.execute(statement)
-        conn.commit()
-    except sqlite3.OperationalError:
-        conn.rollback()
+        except sqlite3.OperationalError:
+            continue
+    conn.commit()
 
 
 @contextmanager

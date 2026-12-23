@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 from paperlab.storage.db import db_connection
@@ -26,15 +27,19 @@ def record_task_run(
     started_at: str,
     ended_at: str,
     log_path: str | None = None,
+    conn: sqlite3.Connection | None = None,
 ) -> int:
+    sql = """
+        INSERT INTO task_runs (task_name, target_type, target_id, model_name, status, input_hash, started_at, ended_at, log_path)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """
+    params = (task_name, target_type, target_id, model_name, status, input_hash, started_at, ended_at, log_path)
+    if conn is not None:
+        cursor = conn.execute(sql, params)
+        return cursor.lastrowid
+
     db = Path(db_path).expanduser().resolve()
-    with db_connection(db) as conn:
-        cursor = conn.execute(
-            """
-            INSERT INTO task_runs (task_name, target_type, target_id, model_name, status, input_hash, started_at, ended_at, log_path)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (task_name, target_type, target_id, model_name, status, input_hash, started_at, ended_at, log_path),
-        )
-        conn.commit()
+    with db_connection(db) as managed_conn:
+        cursor = managed_conn.execute(sql, params)
+        managed_conn.commit()
     return cursor.lastrowid

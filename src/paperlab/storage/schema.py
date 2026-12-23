@@ -146,6 +146,11 @@ SCHEMA_STATEMENTS = (
 INDEX_STATEMENTS = (
     "CREATE INDEX IF NOT EXISTS idx_files_sha256 ON files (sha256)",
     "CREATE INDEX IF NOT EXISTS idx_files_status ON files (status)",
+    "CREATE INDEX IF NOT EXISTS idx_papers_doi ON papers (doi)",
+    "CREATE INDEX IF NOT EXISTS idx_papers_openalex_id ON papers (openalex_id)",
+    "CREATE INDEX IF NOT EXISTS idx_papers_s2_paper_id ON papers (s2_paper_id)",
+    "CREATE INDEX IF NOT EXISTS idx_papers_pmid ON papers (pmid)",
+    "CREATE INDEX IF NOT EXISTS idx_papers_canonical_title_year ON papers (canonical_title, year)",
     "CREATE INDEX IF NOT EXISTS idx_paper_files_file_id ON paper_files (file_id)",
     "CREATE INDEX IF NOT EXISTS idx_sections_paper_id ON sections (paper_id)",
     "CREATE INDEX IF NOT EXISTS idx_summaries_paper_id ON summaries (paper_id)",
@@ -162,9 +167,9 @@ def create_all_tables(connection: sqlite3.Connection) -> None:
     connection.execute("PRAGMA foreign_keys = ON")
     for statement in SCHEMA_STATEMENTS:
         connection.execute(statement)
+    _ensure_papers_columns(connection)
     for statement in INDEX_STATEMENTS:
         connection.execute(statement)
-    _ensure_papers_columns(connection)
     connection.commit()
 
 

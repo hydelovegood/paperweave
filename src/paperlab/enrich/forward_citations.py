@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -52,8 +53,6 @@ def track_forward_citations(
     try:
         # Resolve to external IDs
         resolved = _resolve(paper, email, s2_key, ncbi_key)
-        if resolved:
-            _update_paper_ids(db_path, paper_id, resolved)
 
         # Fetch forward citations
         citations = _fetch_citations(
@@ -61,28 +60,37 @@ def track_forward_citations(
             y_start, y_end, max_r, email, s2_key, ncbi_key,
         )
 
-        # Persist citing papers, edges, links
-        citing_ids: list[int] = []
+        # Resolve external link metadata (including Unpaywall network I/O)
+        # before opening the SQLite write transaction.
+        prepared_citations: list[tuple[str, dict, tuple[str, str, bool] | None]] = []
         for citing in citations:
             source = citing.pop("_source", "unknown")
-            citing_id = _upsert_paper_stub(db_path, citing)
-            _create_citation_edge(db_path, citing_id, paper_id, source)
-            _create_external_link(db_path, citing_id, citing, settings)
-            citing_ids.append(citing_id)
+            link_info = _resolve_external_link(citing, settings)
+            prepared_citations.append((source, citing, link_info))
 
-        # Update statuses
-        ended_at = datetime.now(timezone.utc).isoformat()
+        # Persist resolved IDs, citing papers, edges, links, status, and task run in one transaction
+        citing_ids: list[int] = []
         with db_connection(db_path) as conn:
+            if resolved:
+                _update_paper_ids(conn, paper_id, resolved, existing_doi=paper.get("doi"))
+
+            for source, citing, link_info in prepared_citations:
+                citing_id = _upsert_paper_stub(conn, citing)
+                _create_citation_edge(conn, citing_id, paper_id, source)
+                if link_info is not None:
+                    _create_external_link(conn, citing_id, link_info)
+                citing_ids.append(citing_id)
+
+            ended_at = datetime.now(timezone.utc).isoformat()
             conn.execute(
                 "UPDATE papers SET enrich_status = 'done', citation_status = 'done', updated_at = ? WHERE id = ?",
                 (ended_at, paper_id),
             )
-            conn.commit()
-
-        record_task_run(
-            db_path, "citations", "paper", str(paper_id), "metadata-only", "done",
-            input_hash, started_at, ended_at,
-        )
+            record_task_run(
+                db_path, "citations", "paper", str(paper_id), "metadata-only", "done",
+                input_hash, started_at, ended_at,
+                conn=conn,
+            )
         return citing_ids
     except Exception:
         ended_at = datetime.now(timezone.utc).isoformat()
@@ -91,11 +99,11 @@ def track_forward_citations(
                 "UPDATE papers SET citation_status = 'failed', updated_at = ? WHERE id = ?",
                 (ended_at, paper_id),
             )
-            conn.commit()
-        record_task_run(
-            db_path, "citations", "paper", str(paper_id), "metadata-only", "failed",
-            input_hash, started_at, ended_at,
-        )
+            record_task_run(
+                db_path, "citations", "paper", str(paper_id), "metadata-only", "failed",
+                input_hash, started_at, ended_at,
+                conn=conn,
+            )
         raise
 
 
@@ -234,7 +242,12 @@ def _fetch_citations(
     return []
 
 
-def _update_paper_ids(db_path: Path, paper_id: int, resolved: dict) -> None:
+def _update_paper_ids(
+    conn: sqlite3.Connection,
+    paper_id: int,
+    resolved: dict,
+    existing_doi: str | None = None,
+) -> None:
     now = datetime.now(timezone.utc).isoformat()
     updates = {}
     if resolved.get("openalex_id"):
@@ -242,7 +255,7 @@ def _update_paper_ids(db_path: Path, paper_id: int, resolved: dict) -> None:
     if resolved.get("s2_id"):
         updates["s2_paper_id"] = resolved["s2_id"]
     normalized_doi = _normalize_doi(resolved.get("doi"))
-    if normalized_doi and not _normalize_doi(_get_paper(db_path, paper_id).get("doi")):
+    if normalized_doi and not _normalize_doi(existing_doi):
         updates["doi"] = normalized_doi
     if resolved.get("pmid"):
         updates["pmid"] = resolved["pmid"]
@@ -260,15 +273,13 @@ def _update_paper_ids(db_path: Path, paper_id: int, resolved: dict) -> None:
 
     set_clause = ", ".join(f"{k} = ?" for k in updates)
     values = list(updates.values()) + [now, paper_id]
-    with db_connection(db_path) as conn:
-        conn.execute(
-            f"UPDATE papers SET {set_clause}, updated_at = ? WHERE id = ?",
-            values,
-        )
-        conn.commit()
+    conn.execute(
+        f"UPDATE papers SET {set_clause}, updated_at = ? WHERE id = ?",
+        values,
+    )
 
 
-def _upsert_paper_stub(db_path: Path, citing: dict) -> int:
+def _upsert_paper_stub(conn: sqlite3.Connection, citing: dict) -> int:
     now = datetime.now(timezone.utc).isoformat()
     doi = _normalize_doi(citing.get("doi"))
     openalex_id = citing.get("openalex_id")
@@ -277,85 +288,81 @@ def _upsert_paper_stub(db_path: Path, citing: dict) -> int:
     title = citing.get("title") or ""
     year = citing.get("year")
 
-    with db_connection(db_path) as conn:
-        if doi:
-            existing = conn.execute(
-                "SELECT id FROM papers WHERE doi = ?", (doi,)
-            ).fetchone()
-            if existing:
-                return existing[0]
-        if openalex_id:
-            existing = conn.execute(
-                "SELECT id FROM papers WHERE openalex_id = ?",
-                (openalex_id,),
-            ).fetchone()
-            if existing:
-                return existing[0]
-        if s2_id:
-            existing = conn.execute(
-                "SELECT id FROM papers WHERE s2_paper_id = ?",
-                (s2_id,),
-            ).fetchone()
-            if existing:
-                return existing[0]
-        if pmid:
-            existing = conn.execute(
-                "SELECT id FROM papers WHERE pmid = ?",
-                (pmid,),
-            ).fetchone()
-            if existing:
-                return existing[0]
-        if title and year is not None:
-            existing = conn.execute(
-                "SELECT id FROM papers WHERE canonical_title = ? AND year = ?",
-                (title, year),
-            ).fetchone()
-            if existing:
-                return existing[0]
+    if doi:
+        existing = conn.execute(
+            "SELECT id FROM papers WHERE doi = ?", (doi,)
+        ).fetchone()
+        if existing:
+            return existing[0]
+    if openalex_id:
+        existing = conn.execute(
+            "SELECT id FROM papers WHERE openalex_id = ?",
+            (openalex_id,),
+        ).fetchone()
+        if existing:
+            return existing[0]
+    if s2_id:
+        existing = conn.execute(
+            "SELECT id FROM papers WHERE s2_paper_id = ?",
+            (s2_id,),
+        ).fetchone()
+        if existing:
+            return existing[0]
+    if pmid:
+        existing = conn.execute(
+            "SELECT id FROM papers WHERE pmid = ?",
+            (pmid,),
+        ).fetchone()
+        if existing:
+            return existing[0]
+    if title and year is not None:
+        existing = conn.execute(
+            "SELECT id FROM papers WHERE canonical_title = ? AND year = ?",
+            (title, year),
+        ).fetchone()
+        if existing:
+            return existing[0]
 
-        cursor = conn.execute(
-            """
-            INSERT INTO papers (
-                paper_uid, canonical_title, year, doi, arxiv_id, openalex_id, s2_paper_id,
-                pmid, pmcid, publication_type, journal,
-                parse_status, enrich_status, summary_status, qa_status, graph_status, citation_status,
-                created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'pending', 'pending', 'pending', 'pending', 'pending', ?, ?)
-            """,
-            (
-                f"paper-{uuid4()}",
-                title,
-                year,
-                doi,
-                citing.get("arxiv_id"),
-                openalex_id,
-                s2_id,
-                pmid,
-                citing.get("pmcid"),
-                citing.get("publication_type"),
-                citing.get("journal"),
-                now,
-                now,
-            ),
-        )
-        conn.commit()
+    cursor = conn.execute(
+        """
+        INSERT INTO papers (
+            paper_uid, canonical_title, year, doi, arxiv_id, openalex_id, s2_paper_id,
+            pmid, pmcid, publication_type, journal,
+            parse_status, enrich_status, summary_status, qa_status, graph_status, citation_status,
+            created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'pending', 'pending', 'pending', 'pending', 'pending', ?, ?)
+        """,
+        (
+            f"paper-{uuid4()}",
+            title,
+            year,
+            doi,
+            citing.get("arxiv_id"),
+            openalex_id,
+            s2_id,
+            pmid,
+            citing.get("pmcid"),
+            citing.get("publication_type"),
+            citing.get("journal"),
+            now,
+            now,
+        ),
+    )
     return cursor.lastrowid
 
 
-def _create_citation_edge(db_path: Path, citing_id: int, cited_id: int, source: str) -> None:
+def _create_citation_edge(conn: sqlite3.Connection, citing_id: int, cited_id: int, source: str) -> None:
     now = datetime.now(timezone.utc).isoformat()
-    with db_connection(db_path) as conn:
-        conn.execute(
-            """
-            INSERT OR IGNORE INTO citation_edges (citing_paper_id, cited_paper_id, edge_source, edge_type, confidence, created_at)
-            VALUES (?, ?, ?, 'cites', 1.0, ?)
-            """,
-            (citing_id, cited_id, source, now),
-        )
-        conn.commit()
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO citation_edges (citing_paper_id, cited_paper_id, edge_source, edge_type, confidence, created_at)
+        VALUES (?, ?, ?, 'cites', 1.0, ?)
+        """,
+        (citing_id, cited_id, source, now),
+    )
 
 
-def _create_external_link(db_path: Path, paper_id: int, citing: dict, settings) -> None:
+def _resolve_external_link(citing: dict, settings) -> tuple[str, str, bool] | None:
     is_oa = citing.get("is_oa", False)
     oa_url = citing.get("oa_url")
     doi = _normalize_doi(citing.get("doi"))
@@ -368,18 +375,24 @@ def _create_external_link(db_path: Path, paper_id: int, citing: dict, settings) 
 
     url = oa_url if is_oa and oa_url else (f"https://doi.org/{doi}" if doi else oa_url)
     if not url:
-        return
+        return None
+    return ("oa_pdf" if is_oa else "landing_page", url, bool(is_oa))
 
+
+def _create_external_link(
+    conn: sqlite3.Connection,
+    paper_id: int,
+    link_info: tuple[str, str, bool],
+) -> None:
+    link_type, url, is_oa = link_info
     now = datetime.now(timezone.utc).isoformat()
-    with db_connection(db_path) as conn:
-        conn.execute(
-            """
-            INSERT OR IGNORE INTO external_links (paper_id, link_type, url, source, is_open_access, is_downloaded, checked_at)
-            VALUES (?, ?, ?, 'citation_tracking', ?, 0, ?)
-            """,
-            (paper_id, "oa_pdf" if is_oa else "landing_page", url, int(is_oa), now),
-        )
-        conn.commit()
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO external_links (paper_id, link_type, url, source, is_open_access, is_downloaded, checked_at)
+        VALUES (?, ?, ?, 'citation_tracking', ?, 0, ?)
+        """,
+        (paper_id, link_type, url, int(is_oa), now),
+    )
 
 
 def _normalize_doi(doi: str | None) -> str | None:
