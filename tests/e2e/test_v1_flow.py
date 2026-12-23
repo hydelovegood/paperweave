@@ -204,7 +204,22 @@ def test_v1_full_flow(monkeypatch):
 
         assert s_count == 1
         assert summary_path.exists()
-        assert "Sample MARL Paper" in summary_path.read_text(encoding="utf-8")
+        summary_content = summary_path.read_text(encoding="utf-8")
+        assert "Sample MARL Paper" in summary_content
+        assert "## Forward Citations" in summary_content
+        assert "Citing Paper" in summary_content
+        assert "https://oa.example.com/citer1.pdf" in summary_content
+
+        # Citing stub must be excluded from all incremental processing queues
+        from paperlab.cli.parse_cmd import select_papers_for_parse
+        from paperlab.enrich.forward_citations import select_papers_for_citations
+        from paperlab.llm.qa import select_papers_for_qa
+        from paperlab.llm.summary import select_papers_for_summary
+
+        assert select_papers_for_parse(db_path) == []
+        assert select_papers_for_summary(db_path) == []
+        assert select_papers_for_qa(db_path) == []
+        assert select_papers_for_citations(db_path) == []
 
         assert q_count == 1
         assert qa_path.exists()

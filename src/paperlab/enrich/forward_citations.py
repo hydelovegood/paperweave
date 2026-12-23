@@ -111,7 +111,13 @@ def select_papers_for_citations(db_path: Path | str) -> list[int]:
     db = Path(db_path).expanduser().resolve()
     with db_connection(db) as conn:
         rows = conn.execute(
-            "SELECT id FROM papers WHERE citation_status IN ('pending', 'stale', 'failed') AND parse_status = 'done' ORDER BY id"
+            """
+            SELECT id FROM papers
+            WHERE citation_status IN ('pending', 'stale', 'failed')
+              AND parse_status = 'done'
+              AND EXISTS (SELECT 1 FROM paper_files pf WHERE pf.paper_id = papers.id)
+            ORDER BY id
+            """
         ).fetchall()
     return [row[0] for row in rows]
 
@@ -330,7 +336,7 @@ def _upsert_paper_stub(conn: sqlite3.Connection, citing: dict) -> int:
             pmid, pmcid, publication_type, journal,
             parse_status, enrich_status, summary_status, qa_status, graph_status, citation_status,
             created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'pending', 'pending', 'pending', 'pending', 'pending', ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'skipped', 'skipped', 'skipped', 'skipped', 'skipped', 'skipped', ?, ?)
         """,
         (
             f"paper-{uuid4()}",
