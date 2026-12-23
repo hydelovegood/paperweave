@@ -3,6 +3,7 @@ from __future__ import annotations
 from paperlab.enrich.http import get_json
 
 _BASE = "https://api.crossref.org/works"
+_SELECT = "DOI,title,published-print,published-online,created"
 
 
 def resolve_by_doi(doi: str, mailto: str = "") -> dict | None:
@@ -18,7 +19,7 @@ def resolve_by_title(title: str, mailto: str = "") -> dict | None:
     headers = _headers(mailto)
     resp = get_json(
         _BASE,
-        params={"query.title": title, "rows": 1},
+        params={"query.title": title, "rows": 1, "select": _SELECT},
         headers=headers,
         timeout=30,
     )

@@ -189,14 +189,18 @@ def get_forward_citations(
         batch = citing_pmids[i : i + batch_size]
         params = {
             "db": "pubmed",
-            "id": ",".join(batch),
-            "retmode": "xml",
+            "id": ",".join(str(p) for p in batch),
+            "retmode": "json",
         }
         if api_key:
             params["api_key"] = api_key
-        batch_resp = get_json(f"{_BASE}/efetch.fcgi", params=params, timeout=30)
+        batch_resp = get_json(f"{_BASE}/esummary.fcgi", params=params, timeout=30)
         batch_resp.raise_for_status()
-        articles = _parse_batch_xml(batch_resp.text)
+        try:
+            batch_data = batch_resp.json()
+        except ValueError:
+            continue
+        articles = _parse_esummary_json(batch_data)
         for article in articles:
             year = article.get("year")
             if year and year_start <= year <= year_end:
@@ -205,35 +209,43 @@ def get_forward_citations(
     return results
 
 
-def _parse_batch_xml(xml_text: str) -> list[dict]:
-    try:
-        root = ET.fromstring(xml_text)
-    except ET.ParseError:
+def _parse_esummary_json(data: object) -> list[dict]:
+    if not isinstance(data, dict):
+        return []
+
+    result = data.get("result")
+    if not isinstance(result, dict):
+        return []
+
+    uids = result.get("uids")
+    if not isinstance(uids, list):
         return []
 
     results = []
-    for article_el in root.findall(".//PubmedArticle"):
-        medline = article_el.find("MedlineCitation")
-        article = medline.find("Article") if medline is not None else None
-        if article is None:
+    for uid in uids:
+        uid_str = str(uid)
+        doc = result.get(uid_str)
+        if not isinstance(doc, dict):
             continue
 
-        pmid_el = medline.find("PMID") if medline is not None else None
-        pmid = pmid_el.text if pmid_el is not None else None
+        pmid = str(doc["uid"]) if doc.get("uid") else uid_str
+        title = doc.get("title") or None
+        journal = doc.get("fulljournalname") or doc.get("source") or None
 
-        title_el = article.find("ArticleTitle")
-        title = title_el.text if title_el is not None else None
-
-        journal_el = article.find("Journal/Title")
-        journal = journal_el.text if journal_el is not None else None
-
-        year = _extract_year(article)
+        year = None
+        pubdate = doc.get("pubdate")
+        if isinstance(pubdate, str):
+            year_str = pubdate.strip()[:4]
+            if len(year_str) == 4 and year_str.isdigit():
+                year = int(year_str)
 
         doi = None
-        for aid in article_el.findall(".//ArticleId"):
-            if aid.get("IdType") == "doi":
-                doi = aid.text
-                break
+        articleids = doc.get("articleids")
+        if isinstance(articleids, list):
+            for aid in articleids:
+                if isinstance(aid, dict) and aid.get("idtype") == "doi" and aid.get("value"):
+                    doi = aid["value"]
+                    break
 
         results.append({
             "pmid": pmid,

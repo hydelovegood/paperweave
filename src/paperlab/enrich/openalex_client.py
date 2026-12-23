@@ -3,10 +3,13 @@ from __future__ import annotations
 from paperlab.enrich.http import get_json
 
 _BASE = "https://api.openalex.org"
+_SELECT = "id,doi,title,publication_year,open_access"
 
 
 def resolve_by_doi(doi: str, mailto: str = "") -> dict | None:
-    params = {"mailto": mailto} if mailto else {}
+    params = {"select": _SELECT}
+    if mailto:
+        params["mailto"] = mailto
     resp = get_json(f"{_BASE}/works/doi:{doi}", params=params, timeout=30)
     if resp.status_code == 404:
         return None
@@ -15,7 +18,7 @@ def resolve_by_doi(doi: str, mailto: str = "") -> dict | None:
 
 
 def resolve_by_title(title: str, mailto: str = "") -> dict | None:
-    params = {"search": title, "per_page": 1}
+    params = {"search": title, "per_page": 1, "select": _SELECT}
     if mailto:
         params["mailto"] = mailto
     resp = get_json(f"{_BASE}/works", params=params, timeout=30)
@@ -34,7 +37,7 @@ def get_forward_citations(
     mailto: str = "",
 ) -> list[dict]:
     filt = f"cites:{openalex_id},from_publication_date:{year_start}-01-01,to_publication_date:{year_end}-12-31"
-    params = {"filter": filt, "per_page": max_results}
+    params = {"filter": filt, "per_page": max_results, "select": _SELECT}
     if mailto:
         params["mailto"] = mailto
     resp = get_json(f"{_BASE}/works", params=params, timeout=30)
