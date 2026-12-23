@@ -4,9 +4,29 @@ import logging
 from pathlib import Path
 
 from paperlab.config import load_settings
-from paperlab.config.settings import REQUIRED_PROMPT_FILES
+from paperlab.config.settings import (
+    OPTIONAL_BIOMED_PROMPT_FILES,
+    REQUIRED_PROMPT_FILES,
+    validate_prompt_path,
+)
 
 log = logging.getLogger(__name__)
+
+
+def _prompts_are_valid(root: Path) -> bool:
+    for filename in REQUIRED_PROMPT_FILES:
+        try:
+            validate_prompt_path(root, filename)
+        except (FileNotFoundError, ValueError):
+            return False
+    for filename in OPTIONAL_BIOMED_PROMPT_FILES:
+        try:
+            validate_prompt_path(root, filename)
+        except FileNotFoundError:
+            continue
+        except ValueError:
+            return False
+    return True
 
 
 def run_doctor(
@@ -17,7 +37,7 @@ def run_doctor(
 ) -> dict:
     root = Path(project_root).expanduser().resolve()
     config_path = root / "configs" / "app.yaml"
-    prompts_ok = all((root / "configs" / "prompts" / filename).exists() for filename in REQUIRED_PROMPT_FILES)
+    prompts_ok = _prompts_are_valid(root)
 
     report = {
         "config": config_path.exists(),
@@ -30,11 +50,16 @@ def run_doctor(
     if not report["config"]:
         return report
 
-    settings = load_settings(
-        root,
-        require_prompts=False,
-        trust_project_llm_url=trust_project_llm_url,
-    )
+    try:
+        settings = load_settings(
+            root,
+            require_prompts=False,
+            trust_project_llm_url=trust_project_llm_url,
+        )
+    except ValueError:
+        if check_llm or prompts_ok:
+            raise
+        return report
     db_path = (root / settings.database.path).resolve()
     report["database"] = db_path.exists()
 
