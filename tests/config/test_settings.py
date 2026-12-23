@@ -160,3 +160,99 @@ def test_load_settings_accepts_readme_yaml_with_and_without_export():
         without_export = load_settings(root)
         assert without_export.export.summary_file == Path("data/exports/summary.md")
         assert without_export.export.qa_file == Path("data/exports/QA.md")
+
+
+def test_load_settings_rejects_symlinked_standard_prompt(tmp_path):
+    project_root = tmp_path / "project"
+    _write_project_files(project_root)
+    outside = tmp_path / "secret.txt"
+    outside.write_text("TOP_SECRET_CANARY", encoding="utf-8")
+
+    target = project_root / "configs" / "prompts" / "summary_system_v1.txt"
+    target.unlink()
+    target.symlink_to(outside)
+
+    with pytest.raises(ValueError, match="configs/prompts/summary_system_v1.txt") as exc_info:
+        load_settings(project_root)
+    assert "TOP_SECRET_CANARY" not in str(exc_info.value)
+
+
+def test_load_settings_rejects_symlinked_biomed_prompt(tmp_path):
+    project_root = tmp_path / "project"
+    _write_project_files(project_root)
+    outside = tmp_path / "secret.txt"
+    outside.write_text("BIOMED_SECRET_CANARY", encoding="utf-8")
+
+    biomed_prompt = project_root / "configs" / "prompts" / "summary_biomed_v1.txt"
+    biomed_prompt.symlink_to(outside)
+
+    with pytest.raises(ValueError, match="configs/prompts/summary_biomed_v1.txt") as exc_info:
+        load_settings(project_root)
+    assert "BIOMED_SECRET_CANARY" not in str(exc_info.value)
+
+
+def test_load_settings_rejects_symlinked_prompts_directory(tmp_path):
+    project_root = tmp_path / "project"
+    _write_project_files(project_root, include_prompt=False)
+    outside_dir = tmp_path / "external_prompts"
+    outside_dir.mkdir()
+    for name in (
+        "summary_system_v1.txt",
+        "summary_user_v1.txt",
+        "qa_system_v1.txt",
+        "qa_user_v1.txt",
+    ):
+        (outside_dir / name).write_text("outside", encoding="utf-8")
+
+    prompts_dir = project_root / "configs" / "prompts"
+    prompts_dir.rmdir()
+    prompts_dir.symlink_to(outside_dir)
+
+    with pytest.raises(ValueError, match="configs/prompts"):
+        load_settings(project_root)
+
+
+def test_load_settings_rejects_symlinked_configs_directory(tmp_path):
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+    outside_configs = tmp_path / "external_configs"
+    (outside_configs / "prompts").mkdir(parents=True)
+    _write_project_files(tmp_path / "donor")
+    (outside_configs / "app.yaml").write_text(
+        (tmp_path / "donor" / "configs" / "app.yaml").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    for name in (
+        "summary_system_v1.txt",
+        "summary_user_v1.txt",
+        "qa_system_v1.txt",
+        "qa_user_v1.txt",
+    ):
+        (outside_configs / "prompts" / name).write_text("outside", encoding="utf-8")
+
+    (project_root / "configs").symlink_to(outside_configs)
+
+    with pytest.raises(ValueError, match="configs"):
+        load_settings(project_root)
+
+
+def test_validate_and_read_prompt_file_accepts_regular_and_rejects_escape(tmp_path):
+    from paperlab.config.settings import read_prompt_file, validate_prompt_path
+
+    project_root = tmp_path / "project"
+    _write_project_files(project_root)
+    (project_root / "configs" / "prompts" / "summary_biomed_v1.txt").write_text(
+        "biomed system prompt", encoding="utf-8"
+    )
+
+    validated = validate_prompt_path(project_root, "summary_biomed_v1.txt")
+    assert validated == (project_root / "configs" / "prompts" / "summary_biomed_v1.txt").resolve()
+    assert read_prompt_file(project_root, "summary_biomed_v1.txt") == "biomed system prompt"
+
+    with pytest.raises(ValueError, match="escapes prompt directory"):
+        validate_prompt_path(project_root, "../app.yaml")
+
+    subdir = project_root / "configs" / "prompts" / "not_a_file.txt"
+    subdir.mkdir()
+    with pytest.raises(ValueError, match="regular file"):
+        validate_prompt_path(project_root, "not_a_file.txt")
