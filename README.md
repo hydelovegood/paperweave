@@ -73,8 +73,8 @@ paperweave parse C:\research\paperweave --all
 paperweave summarize C:\research\paperweave --changed
 paperweave qa C:\research\paperweave --changed
 
-# 换了 prompt 想强制重跑某几篇
-paperweave summarize C:\research\paperweave --paper-ids 1 2 3 --force
+# 换了 prompt 想强制重跑某几篇（也可加 --fail-fast 在首个报错处停止）
+paperweave summarize C:\research\paperweave --paper-ids 1,2,3 --force
 
 # 追踪 forward citations
 paperweave citations forward C:\research\paperweave --paper-ids 9 --year-start 2024 --year-end 2026 --max-results 20
@@ -157,6 +157,10 @@ citations:
   default_year_end: 2026
   default_max_results: 30
   download_oa_only: true
+
+export:
+  summary_file: data/exports/summary.md
+  qa_file: data/exports/QA.md
 ```
 
 `download_oa_only: true` 不会丢掉非 OA 的论文——找不到开放全文时还是会存 DOI / landing page 链接，它只是控制要不要主动去查 OA PDF。

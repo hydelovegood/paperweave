@@ -104,6 +104,10 @@ def load_settings(
         qa_user=_load_prompt_file(root, "qa_user_v1.txt", required=require_prompts),
     )
 
+    export_config = config_data.get("export") or {}
+    if not isinstance(export_config, dict):
+        raise ValueError(f"Config 'export' section must be a mapping: {config_file}")
+
     return PaperLabSettings(
         root_dir=root,
         database=DatabaseSettings(path=_as_path(config_data["database"]["path"])),
@@ -128,8 +132,8 @@ def load_settings(
             download_oa_only=_as_bool(config_data["citations"]["download_oa_only"]),
         ),
         export=ExportSettings(
-            summary_file=_as_path(config_data["export"]["summary_file"]),
-            qa_file=_as_path(config_data["export"]["qa_file"]),
+            summary_file=_as_path(export_config.get("summary_file") or "data/exports/summary.md"),
+            qa_file=_as_path(export_config.get("qa_file") or "data/exports/QA.md"),
         ),
         secrets=SecretSettings(
             deepxiv_token=merged_env.get("DEEPXIV_TOKEN", ""),
