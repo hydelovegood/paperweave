@@ -49,10 +49,19 @@ def call_llm(
             {"role": "user", "content": user_prompt},
         ],
     )
-    return response.choices[0].message.content
+    choices = getattr(response, "choices", None)
+    if not choices:
+        raise ValueError("LLM response returned no choices")
+    message = getattr(choices[0], "message", None)
+    content = getattr(message, "content", None)
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError("LLM response returned empty or non-string content")
+    return content
 
 
 def extract_json_object(text: str) -> dict:
+    if not isinstance(text, str):
+        raise ValueError(f"LLM output must be a string, got {type(text).__name__}")
     stripped = text.strip()
     try:
         result = _safe_json_loads(stripped)
@@ -73,12 +82,17 @@ def extract_json_object(text: str) -> dict:
     try:
         start = stripped.index("{")
         end = stripped.rindex("}") + 1
-        return _safe_json_loads(stripped[start:end])
+        result = _safe_json_loads(stripped[start:end])
+        if isinstance(result, dict):
+            return result
+        raise ValueError(f"expected JSON object, got {type(result).__name__}")
     except (ValueError, json.JSONDecodeError) as e:
         raise ValueError(f"LLM output is not valid JSON (object): {e}") from e
 
 
 def extract_json_array(text: str) -> list:
+    if not isinstance(text, str):
+        raise ValueError(f"LLM output must be a string, got {type(text).__name__}")
     stripped = text.strip()
     try:
         result = _safe_json_loads(stripped)
@@ -99,7 +113,10 @@ def extract_json_array(text: str) -> list:
     try:
         start = stripped.index("[")
         end = stripped.rindex("]") + 1
-        return _safe_json_loads(stripped[start:end])
+        result = _safe_json_loads(stripped[start:end])
+        if isinstance(result, list):
+            return result
+        raise ValueError(f"expected JSON array, got {type(result).__name__}")
     except (ValueError, json.JSONDecodeError) as e:
         raise ValueError(f"LLM output is not valid JSON (array): {e}") from e
 
