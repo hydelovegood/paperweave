@@ -192,6 +192,13 @@ def export_qa(project_root):
     export_cmd.export_qa_cmd(project_root)
 
 
+@export_group.command("citations")
+@click.argument("project_root")
+def export_citations(project_root):
+    """Export tracked forward citations"""
+    export_cmd.export_citations_cmd(project_root)
+
+
 @cli.command()
 @click.argument("project_root")
 @click.option("--check-llm", is_flag=True, help="Run a live minimal LLM connectivity check")

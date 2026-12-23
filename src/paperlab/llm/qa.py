@@ -167,7 +167,7 @@ def select_papers_for_qa(db_path: Path | str) -> list[int]:
     db = Path(db_path).expanduser().resolve()
     with db_connection(db) as conn:
         rows = conn.execute(
-            "SELECT id FROM papers WHERE qa_status IN ('pending', 'stale', 'failed') AND parse_status = 'done' ORDER BY id"
+            "SELECT id FROM papers WHERE record_origin = 'library' AND qa_status IN ('pending', 'stale', 'failed') AND parse_status = 'done' ORDER BY id"
         ).fetchall()
     return [row[0] for row in rows]
 

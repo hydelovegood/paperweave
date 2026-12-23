@@ -31,6 +31,7 @@ citations:
 export:
   summary_file: data/exports/summary.md
   qa_file: data/exports/QA.md
+  citations_file: data/exports/citations.md
 """
 
 DEFAULT_ENV_EXAMPLE = """DEEPXIV_TOKEN=

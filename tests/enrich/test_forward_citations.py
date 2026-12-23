@@ -602,3 +602,164 @@ def test_track_citations_deduplicates_without_doi_by_openalex_id(monkeypatch):
         assert paper_count == 1
     finally:
         shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_track_forward_citations_tags_stubs_with_citation_stub_and_skipped_statuses(monkeypatch):
+    project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    project_root.mkdir(parents=True, exist_ok=True)
+    _write_project_files(project_root)
+
+    try:
+        from paperlab.cli.init_cmd import init_project
+        db_path = init_project(project_root)
+
+        paper_id = _insert_classic_paper(db_path, doi="10.1234/classic")
+
+        monkeypatch.setattr(
+            "paperlab.enrich.forward_citations.openalex.resolve_by_doi",
+            lambda doi, mailto="": _sample_resolved(),
+        )
+        monkeypatch.setattr(
+            "paperlab.enrich.forward_citations.openalex.get_forward_citations",
+            lambda *a, **kw: _sample_citations(),
+        )
+        monkeypatch.setattr(
+            "paperlab.enrich.forward_citations.s2.resolve_by_arxiv",
+            lambda *a, **kw: None,
+        )
+        monkeypatch.setattr(
+            "paperlab.enrich.forward_citations.s2.resolve_by_doi",
+            lambda *a, **kw: None,
+        )
+        monkeypatch.setattr(
+            "paperlab.enrich.forward_citations.s2.resolve_by_title",
+            lambda *a, **kw: None,
+        )
+        monkeypatch.setattr(
+            "paperlab.enrich.forward_citations.crossref.resolve_by_doi",
+            lambda *a, **kw: None,
+        )
+        monkeypatch.setattr(
+            "paperlab.enrich.forward_citations.crossref.resolve_by_title",
+            lambda *a, **kw: None,
+        )
+        monkeypatch.setattr(
+            "paperlab.enrich.forward_citations.unpaywall.check_oa",
+            lambda doi, email: None,
+        )
+
+        citing_ids = track_forward_citations(project_root, paper_id)
+        assert len(citing_ids) == 2
+
+        with sqlite3.connect(db_path) as conn:
+            for cid in citing_ids:
+                row = conn.execute(
+                    """
+                    SELECT record_origin, parse_status, enrich_status, summary_status,
+                           qa_status, graph_status, citation_status
+                    FROM papers WHERE id = ?
+                    """,
+                    (cid,),
+                ).fetchone()
+                assert row == (
+                    "citation_stub",
+                    "skipped",
+                    "skipped",
+                    "skipped",
+                    "skipped",
+                    "skipped",
+                    "skipped",
+                )
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_selection_queries_exclude_citation_stubs():
+    project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    project_root.mkdir(parents=True, exist_ok=True)
+    _write_project_files(project_root)
+
+    try:
+        from paperlab.cli import parse_cmd, qa_cmd, summarize_cmd
+        from paperlab.cli.init_cmd import init_project
+        from paperlab.llm.qa import select_papers_for_qa
+        from paperlab.llm.summary import select_papers_for_summary
+
+        db_path = init_project(project_root)
+        now = "2026-04-10T00:00:00+00:00"
+
+        with sqlite3.connect(db_path) as conn:
+            file_id = conn.execute(
+                "INSERT INTO files (sha256, path, filename, imported_at) VALUES ('sha-lib', '/tmp/lib.pdf', 'lib.pdf', ?)",
+                (now,),
+            ).lastrowid
+            lib_parsed = conn.execute(
+                "INSERT INTO papers (paper_uid, canonical_title, record_origin, parse_status, summary_status, qa_status, citation_status, created_at, updated_at) "
+                "VALUES ('lib-parsed', 'Library Parsed', 'library', 'done', 'pending', 'pending', 'pending', ?, ?)",
+                (now, now),
+            ).lastrowid
+            conn.execute(
+                "INSERT INTO paper_files (paper_id, file_id, is_primary) VALUES (?, ?, 1)",
+                (lib_parsed, file_id),
+            )
+            # Even if a migrated stub had parse_status='done' and pending statuses,
+            # record_origin='citation_stub' must exclude it from all default queues.
+            conn.execute(
+                "INSERT INTO papers (paper_uid, canonical_title, record_origin, parse_status, summary_status, qa_status, citation_status, created_at, updated_at) "
+                "VALUES ('stub-done', 'Migrated Stub', 'citation_stub', 'done', 'pending', 'pending', 'pending', ?, ?)",
+                (now, now),
+            )
+            conn.commit()
+
+        assert select_papers_for_citations(db_path) == [lib_parsed]
+        assert select_papers_for_summary(db_path) == [lib_parsed]
+        assert select_papers_for_qa(db_path) == [lib_parsed]
+        assert summarize_cmd._select_all_parsed(db_path) == [lib_parsed]
+        assert qa_cmd._select_all_parsed(db_path) == [lib_parsed]
+        assert parse_cmd.select_papers_for_parse(db_path) == []
+        assert parse_cmd._select_all_with_files(db_path) == [lib_parsed]
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_ingest_pdf_enters_library_cleanly_alongside_citation_stubs():
+    project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    project_root.mkdir(parents=True, exist_ok=True)
+    _write_project_files(project_root)
+
+    try:
+        from paperlab.cli.ingest_cmd import ingest_path
+        from paperlab.cli.init_cmd import init_project
+
+        db_path = init_project(project_root)
+        now = "2026-04-10T00:00:00+00:00"
+
+        with sqlite3.connect(db_path) as conn:
+            stub_id = conn.execute(
+                "INSERT INTO papers (paper_uid, canonical_title, doi, record_origin, parse_status, enrich_status, summary_status, qa_status, graph_status, citation_status, created_at, updated_at) "
+                "VALUES ('stub-1', 'Downloaded Citing Paper', '10.1000/downloaded', 'citation_stub', 'skipped', 'skipped', 'skipped', 'skipped', 'skipped', 'skipped', ?, ?)",
+                (now, now),
+            ).lastrowid
+            conn.commit()
+
+        pdf_dir = project_root / "pdfs"
+        pdf_dir.mkdir(parents=True, exist_ok=True)
+        pdf_file = pdf_dir / "citing.pdf"
+        pdf_file.write_bytes(b"%PDF-1.4\n%fake pdf content\n")
+
+        result = ingest_path(project_root, pdf_dir)
+        assert result.registered == 1
+
+        with sqlite3.connect(db_path) as conn:
+            rows = conn.execute(
+                "SELECT id, record_origin, parse_status FROM papers ORDER BY id"
+            ).fetchall()
+            pf_rows = conn.execute("SELECT paper_id FROM paper_files").fetchall()
+
+        assert len(rows) == 2
+        assert rows[0] == (stub_id, "citation_stub", "skipped")
+        assert rows[1][1] == "library"
+        assert rows[1][2] == "pending"
+        assert [r[0] for r in pf_rows] == [rows[1][0]]
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)

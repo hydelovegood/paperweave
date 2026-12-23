@@ -99,3 +99,22 @@ def test_missing_prompt_path_raises_clear_error():
 
         with pytest.raises(FileNotFoundError, match="summary_system_v1.txt"):
             load_settings(root)
+
+
+def test_export_citations_file_defaults_when_omitted_and_reads_override():
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        _write_project_files(root)
+
+        # Default fallback when export.citations_file is omitted
+        settings = load_settings(root)
+        assert settings.export.citations_file == Path("data/exports/citations.md")
+
+        # Explicit override in app.yaml
+        config_path = root / "configs" / "app.yaml"
+        config_path.write_text(
+            config_path.read_text(encoding="utf-8") + "\n  citations_file: data/exports/custom_citations.md\n",
+            encoding="utf-8",
+        )
+        overridden = load_settings(root)
+        assert overridden.export.citations_file == Path("data/exports/custom_citations.md")

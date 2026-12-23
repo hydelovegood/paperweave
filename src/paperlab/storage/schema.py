@@ -35,6 +35,7 @@ SCHEMA_STATEMENTS = (
         mesh_terms TEXT,
         parse_quality REAL,
         language TEXT DEFAULT 'en',
+        record_origin TEXT NOT NULL DEFAULT 'library',
         parse_status TEXT DEFAULT 'pending',
         enrich_status TEXT DEFAULT 'pending',
         summary_status TEXT DEFAULT 'pending',
@@ -173,17 +174,31 @@ def _ensure_papers_columns(connection: sqlite3.Connection) -> None:
         row[1]
         for row in connection.execute("PRAGMA table_info(papers)").fetchall()
     }
-    if "parse_quality" not in columns:
-        connection.execute("ALTER TABLE papers ADD COLUMN parse_quality REAL")
-    if "citation_status" not in columns:
-        connection.execute("ALTER TABLE papers ADD COLUMN citation_status TEXT DEFAULT 'pending'")
-    for col in ("pmid", "pmcid", "publication_type", "journal", "mesh_terms"):
-        if col not in columns:
-            connection.execute(f"ALTER TABLE papers ADD COLUMN {col} TEXT")
+    if columns:
+        if "parse_quality" not in columns:
+            connection.execute("ALTER TABLE papers ADD COLUMN parse_quality REAL")
+        if "citation_status" not in columns:
+            connection.execute("ALTER TABLE papers ADD COLUMN citation_status TEXT DEFAULT 'pending'")
+        for col in ("pmid", "pmcid", "publication_type", "journal", "mesh_terms"):
+            if col not in columns:
+                connection.execute(f"ALTER TABLE papers ADD COLUMN {col} TEXT")
+        if "record_origin" not in columns:
+            connection.execute(
+                "ALTER TABLE papers ADD COLUMN record_origin TEXT NOT NULL DEFAULT 'library'"
+            )
+            connection.execute(
+                """
+                UPDATE papers
+                SET record_origin = 'citation_stub'
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM paper_files pf WHERE pf.paper_id = papers.id
+                )
+                """
+            )
 
     qa_columns = {
         row[1]
         for row in connection.execute("PRAGMA table_info(qa_items)").fetchall()
     }
-    if "version" not in qa_columns:
+    if qa_columns and "version" not in qa_columns:
         connection.execute("ALTER TABLE qa_items ADD COLUMN version TEXT NOT NULL DEFAULT 'v1'")
