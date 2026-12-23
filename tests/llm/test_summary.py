@@ -184,6 +184,19 @@ def test_build_summary_md_handles_structured_relation_field():
 
 # --- Paper selection test ---
 
+def _attach_file(conn: sqlite3.Connection, paper_id: int, now: str) -> None:
+    uid = str(uuid4())
+    cursor = conn.execute(
+        "INSERT INTO files (sha256, path, filename, size_bytes, mtime_utc, imported_at, status) "
+        "VALUES (?, ?, ?, 100, ?, ?, 'indexed')",
+        (uid, f"/tmp/{uid}.pdf", f"{uid}.pdf", now, now),
+    )
+    conn.execute(
+        "INSERT INTO paper_files (paper_id, file_id, is_primary) VALUES (?, ?, 1)",
+        (paper_id, cursor.lastrowid),
+    )
+
+
 def test_select_papers_for_summary_returns_pending_with_done_parse():
     project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
     project_root.mkdir(parents=True, exist_ok=True)
@@ -195,25 +208,37 @@ def test_select_papers_for_summary_returns_pending_with_done_parse():
 
         now = "2026-04-10T00:00:00+00:00"
         with sqlite3.connect(db_path) as conn:
-            conn.execute(
+            p1 = conn.execute(
                 "INSERT INTO papers (paper_uid, parse_status, summary_status, enrich_status, qa_status, graph_status, created_at, updated_at) "
                 "VALUES ('p-1', 'done', 'pending', 'pending', 'pending', 'pending', ?, ?)",
                 (now, now),
-            )
-            conn.execute(
+            ).lastrowid
+            _attach_file(conn, p1, now)
+            p2 = conn.execute(
                 "INSERT INTO papers (paper_uid, parse_status, summary_status, enrich_status, qa_status, graph_status, created_at, updated_at) "
                 "VALUES ('p-2', 'done', 'done', 'pending', 'pending', 'pending', ?, ?)",
                 (now, now),
-            )
-            conn.execute(
+            ).lastrowid
+            _attach_file(conn, p2, now)
+            p3 = conn.execute(
                 "INSERT INTO papers (paper_uid, parse_status, summary_status, enrich_status, qa_status, graph_status, created_at, updated_at) "
                 "VALUES ('p-3', 'pending', 'pending', 'pending', 'pending', 'pending', ?, ?)",
+                (now, now),
+            ).lastrowid
+            _attach_file(conn, p3, now)
+            # Citation stub without paper_files link must be excluded
+            conn.execute(
+                "INSERT INTO papers (paper_uid, parse_status, summary_status, enrich_status, qa_status, graph_status, created_at, updated_at) "
+                "VALUES ('p-stub', 'done', 'pending', 'pending', 'pending', 'pending', ?, ?)",
                 (now, now),
             )
             conn.commit()
 
+        from paperlab.cli.summarize_cmd import _select_all_parsed
+
         ids = select_papers_for_summary(db_path)
-        assert ids == [1]
+        assert ids == [p1]
+        assert _select_all_parsed(db_path) == [p1, p2]
     finally:
         shutil.rmtree(project_root, ignore_errors=True)
 
@@ -229,15 +254,16 @@ def test_select_papers_for_summary_includes_failed_with_done_parse():
 
         now = "2026-04-10T00:00:00+00:00"
         with sqlite3.connect(db_path) as conn:
-            conn.execute(
+            p1 = conn.execute(
                 "INSERT INTO papers (paper_uid, parse_status, summary_status, enrich_status, qa_status, graph_status, created_at, updated_at) "
                 "VALUES ('p-failed', 'done', 'failed', 'pending', 'pending', 'pending', ?, ?)",
                 (now, now),
-            )
+            ).lastrowid
+            _attach_file(conn, p1, now)
             conn.commit()
 
         ids = select_papers_for_summary(db_path)
-        assert ids == [1]
+        assert ids == [p1]
     finally:
         shutil.rmtree(project_root, ignore_errors=True)
 
