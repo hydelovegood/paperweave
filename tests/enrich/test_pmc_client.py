@@ -184,3 +184,210 @@ def test_canonical_paper_accepts_medical_fields():
     d = paper.to_dict()
     assert d["pmid"] == "12345678"
     assert d["mesh_terms"] == ["Hypertension", "Drug Therapy"]
+
+
+def test_parse_jats_sample_does_not_duplicate_subsection_as_top_level():
+    paper = parse_jats_xml(_sample_jats())
+    assert paper is not None
+    assert [s.name for s in paper.sections] == ["Introduction", "Methods", "Results"]
+    assert [s.order for s in paper.sections] == [1, 2, 3]
+    assert "Statistical Analysis" not in [s.name for s in paper.sections]
+    assert paper.full_text.count("Power was set at 80% with alpha 0.05.") == 1
+
+
+def test_parse_jats_two_level_nested_sections_deduplicated():
+    xml = """<?xml version="1.0"?>
+<article>
+  <body>
+    <sec>
+      <title>Introduction</title>
+      <p>Intro paragraph one.</p>
+    </sec>
+    <sec>
+      <title>Methods</title>
+      <p>Methods overview paragraph.</p>
+      <sec>
+        <title>Participants</title>
+        <p>Participants paragraph one.</p>
+        <p>Participants paragraph two.</p>
+      </sec>
+      <sec>
+        <title>Statistical Analysis</title>
+        <p>Stats paragraph one.</p>
+      </sec>
+    </sec>
+    <sec>
+      <title>Results</title>
+      <p>Results overview paragraph.</p>
+      <sec>
+        <title>Primary Outcome</title>
+        <p>Primary outcome paragraph.</p>
+      </sec>
+    </sec>
+  </body>
+</article>"""
+    paper = parse_jats_xml(xml)
+    assert paper is not None
+    assert [s.name for s in paper.sections] == ["Introduction", "Methods", "Results"]
+    assert [s.order for s in paper.sections] == [1, 2, 3]
+
+    methods = paper.sections[1]
+    assert methods.text == (
+        "Methods overview paragraph.\n\n"
+        "## Participants\n\n"
+        "Participants paragraph one.\n\n"
+        "Participants paragraph two.\n\n"
+        "## Statistical Analysis\n\n"
+        "Stats paragraph one."
+    )
+
+    expected_paragraphs = [
+        "Intro paragraph one.",
+        "Methods overview paragraph.",
+        "Participants paragraph one.",
+        "Participants paragraph two.",
+        "Stats paragraph one.",
+        "Results overview paragraph.",
+        "Primary outcome paragraph.",
+    ]
+    for paragraph in expected_paragraphs:
+        assert sum(s.text.count(paragraph) for s in paper.sections) == 1
+        assert paper.full_text.count(paragraph) == 1
+
+
+def test_parse_jats_three_level_and_deep_nested_sections():
+    xml = """<?xml version="1.0"?>
+<article>
+  <body>
+    <sec>
+      <title>Methods</title>
+      <p>Level 1 paragraph.</p>
+      <sec>
+        <title>Study Design</title>
+        <p>Level 2 paragraph.</p>
+        <sec>
+          <title>Randomization</title>
+          <p>Level 3 paragraph.</p>
+          <sec>
+            <title>Stratification</title>
+            <p>Level 4 paragraph.</p>
+            <sec>
+              <title>Site Blocks</title>
+              <p>Level 5 paragraph.</p>
+              <sec>
+                <title>Seed Generation</title>
+                <p>Level 6 paragraph.</p>
+                <sec>
+                  <title>Audit Trail</title>
+                  <p>Level 7 paragraph.</p>
+                </sec>
+              </sec>
+            </sec>
+          </sec>
+        </sec>
+      </sec>
+    </sec>
+    <sec>
+      <title>Discussion</title>
+      <p>Discussion paragraph.</p>
+    </sec>
+  </body>
+</article>"""
+    paper = parse_jats_xml(xml)
+    assert paper is not None
+    assert [s.name for s in paper.sections] == ["Methods", "Discussion"]
+    assert [s.order for s in paper.sections] == [1, 2]
+
+    methods_text = paper.sections[0].text
+    assert "## Study Design" in methods_text
+    assert "### Randomization" in methods_text
+    assert "#### Stratification" in methods_text
+    assert "##### Site Blocks" in methods_text
+    assert "###### Seed Generation" in methods_text
+    assert "###### Audit Trail" in methods_text
+    assert "####### Audit Trail" not in methods_text
+
+    for level in range(1, 8):
+        paragraph = f"Level {level} paragraph."
+        assert sum(s.text.count(paragraph) for s in paper.sections) == 1
+        assert paper.full_text.count(paragraph) == 1
+    assert paper.full_text.count("Discussion paragraph.") == 1
+
+
+def test_parse_jats_container_section_and_interleaved_siblings():
+    xml = """<?xml version="1.0"?>
+<article>
+  <body>
+    <sec>
+      <title>Container Only</title>
+      <sec>
+        <title>Nested Child</title>
+        <p>Nested child text.</p>
+      </sec>
+    </sec>
+    <sec>
+      <title>Interleaved</title>
+      <p>Before subsection.</p>
+      <sec>
+        <title>Middle Sub</title>
+        <p>Inside subsection.</p>
+      </sec>
+      <p>After subsection.</p>
+    </sec>
+  </body>
+</article>"""
+    paper = parse_jats_xml(xml)
+    assert paper is not None
+    assert [s.name for s in paper.sections] == ["Container Only", "Interleaved"]
+    assert [s.order for s in paper.sections] == [1, 2]
+
+    assert paper.sections[0].text == "## Nested Child\n\nNested child text."
+    assert paper.sections[1].text == (
+        "Before subsection.\n\n"
+        "## Middle Sub\n\n"
+        "Inside subsection.\n\n"
+        "After subsection."
+    )
+
+
+def test_parse_jats_skips_empty_titles_and_whitespace_paragraphs():
+    xml = """<?xml version="1.0"?>
+<article>
+  <body>
+    <sec>
+      <title>   </title>
+      <p>   </p>
+      <p>First valid paragraph.</p>
+      <sec>
+        <title>   </title>
+        <p>   \n  </p>
+        <p>Untitled subsection paragraph.</p>
+      </sec>
+    </sec>
+    <sec>
+      <title>Empty Section</title>
+      <p>   </p>
+    </sec>
+  </body>
+</article>"""
+    paper = parse_jats_xml(xml)
+    assert paper is not None
+    assert len(paper.sections) == 1
+    assert paper.sections[0].name == "Section 1"
+    assert paper.sections[0].order == 1
+    assert paper.sections[0].text == "First valid paragraph.\n\nUntitled subsection paragraph."
+    assert "##" not in paper.sections[0].text
+
+
+def test_parse_jats_body_without_sections_returns_empty_list():
+    xml = """<?xml version="1.0"?>
+<article>
+  <body>
+    <p>Standalone body paragraph without sec wrapper.</p>
+  </body>
+</article>"""
+    paper = parse_jats_xml(xml)
+    assert paper is not None
+    assert paper.sections == []
+    assert paper.full_text == ""
+
