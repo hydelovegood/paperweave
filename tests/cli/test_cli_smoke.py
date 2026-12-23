@@ -44,12 +44,16 @@ def test_export_summary_help():
     runner = CliRunner()
     result = runner.invoke(cli, ["export", "summary", "--help"])
     assert result.exit_code == 0
+    assert "--paper-ids" in result.output
+    assert "--sort" in result.output
 
 
 def test_export_qa_help():
     runner = CliRunner()
     result = runner.invoke(cli, ["export", "qa", "--help"])
     assert result.exit_code == 0
+    assert "--paper-ids" in result.output
+    assert "--sort" in result.output
 
 
 def test_doctor_help():

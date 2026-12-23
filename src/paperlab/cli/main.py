@@ -180,16 +180,36 @@ def export_group():
 
 @export_group.command("summary")
 @click.argument("project_root")
-def export_summary(project_root):
+@click.option("--paper-ids", multiple=True, type=int, help="Specific paper IDs")
+@click.option(
+    "--sort",
+    "sort_by",
+    type=click.Choice(["id", "year", "title"], case_sensitive=False),
+    default="id",
+    show_default=True,
+    help="Sort exported papers by field (id asc, year desc, title asc)",
+)
+def export_summary(project_root, paper_ids, sort_by):
     """Export summaries"""
-    export_cmd.export_summary_cmd(project_root)
+    ids = list(paper_ids) if paper_ids else None
+    export_cmd.export_summary_cmd(project_root, paper_ids=ids, sort_by=sort_by)
 
 
 @export_group.command("qa")
 @click.argument("project_root")
-def export_qa(project_root):
+@click.option("--paper-ids", multiple=True, type=int, help="Specific paper IDs")
+@click.option(
+    "--sort",
+    "sort_by",
+    type=click.Choice(["id", "year", "title"], case_sensitive=False),
+    default="id",
+    show_default=True,
+    help="Sort exported papers by field (id asc, year desc, title asc)",
+)
+def export_qa(project_root, paper_ids, sort_by):
     """Export Q&A"""
-    export_cmd.export_qa_cmd(project_root)
+    ids = list(paper_ids) if paper_ids else None
+    export_cmd.export_qa_cmd(project_root, paper_ids=ids, sort_by=sort_by)
 
 
 @cli.command()
