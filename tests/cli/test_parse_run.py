@@ -311,7 +311,7 @@ def test_run_path_force_reprocesses_done_papers(monkeypatch) -> None:
 
         from paperlab.cli.run_cmd import run_path
 
-        result = run_path(project_root, imports, force=True)
+        result = run_path(project_root, imports, all_=True, force=True)
 
         assert parse_calls == 1
         assert result.parse.completed == [1]
@@ -603,5 +603,184 @@ def test_parse_path_consolidates_sqlite_connections_and_avoids_duplicate_done_up
         # 1 batch setup connection + 1 persist connection per paper = 11 total (<= 2 per paper)
         assert connect_count <= num_papers * 2
         assert done_updates == num_papers
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_run_path_force_without_all_only_reprocesses_changed_or_stale(monkeypatch) -> None:
+    project_root = _build_project_root()
+    imports = project_root / "imports"
+    imports.mkdir(parents=True)
+    done_pdf = imports / "done.pdf"
+    stale_pdf = imports / "stale.pdf"
+    done_pdf.write_bytes(b"done-pdf")
+    stale_pdf.write_bytes(b"stale-pdf")
+
+    try:
+        from paperlab.cli.ingest_cmd import ingest_path
+        from paperlab.cli.init_cmd import init_project
+
+        db_path = init_project(project_root)
+        ingest_path(project_root, imports)
+
+        parsed_dir = project_root / "data" / "parsed"
+        parsed_dir.mkdir(parents=True, exist_ok=True)
+
+        with sqlite3.connect(db_path) as conn:
+            done_id = conn.execute(
+                "SELECT p.id FROM papers p JOIN paper_files pf ON pf.paper_id = p.id JOIN files f ON f.id = pf.file_id WHERE f.filename = ?",
+                ("done.pdf",),
+            ).fetchone()[0]
+            stale_id = conn.execute(
+                "SELECT p.id FROM papers p JOIN paper_files pf ON pf.paper_id = p.id JOIN files f ON f.id = pf.file_id WHERE f.filename = ?",
+                ("stale.pdf",),
+            ).fetchone()[0]
+
+            parsed_dir.joinpath(f"{done_id}.json").write_text(
+                json.dumps(_fake_paper("Done Paper").to_dict(), ensure_ascii=False),
+                encoding="utf-8",
+            )
+            conn.execute(
+                "UPDATE papers SET canonical_title = 'Done Paper', parse_status = 'done', summary_status = 'done', qa_status = 'done' WHERE id = ?",
+                (done_id,),
+            )
+            conn.execute(
+                "UPDATE papers SET parse_status = 'stale', summary_status = 'stale', qa_status = 'stale' WHERE id = ?",
+                (stale_id,),
+            )
+            conn.commit()
+
+        parsed_ids: list[int] = []
+
+        def fake_parse(project_root_arg, paper_id, input_path, deepxiv_token=None):
+            parsed_ids.append(paper_id)
+            paper = _fake_paper(f"Paper {paper_id}")
+            (Path(project_root_arg) / "data" / "parsed" / f"{paper_id}.json").write_text(
+                json.dumps(paper.to_dict(), ensure_ascii=False),
+                encoding="utf-8",
+            )
+            with sqlite3.connect(Path(project_root_arg) / "db" / "papers.db") as conn:
+                conn.execute(
+                    "UPDATE papers SET canonical_title = ?, parse_status = 'done' WHERE id = ?",
+                    (paper.title, paper_id),
+                )
+                conn.commit()
+            return paper
+
+        monkeypatch.setattr("paperlab.cli.parse_cmd.parse_and_persist", fake_parse)
+        monkeypatch.setattr(
+            "paperlab.llm.summary.call_llm",
+            lambda *args, **kwargs: json.dumps(_sample_summary()),
+        )
+        monkeypatch.setattr(
+            "paperlab.llm.qa.call_llm",
+            lambda *args, **kwargs: json.dumps(_sample_qa()),
+        )
+
+        from paperlab.cli.run_cmd import run_path
+
+        result = run_path(project_root, imports, force=True)
+
+        assert parsed_ids == [stale_id]
+        assert result.parse.completed == [stale_id]
+        assert result.summarized == [stale_id]
+        assert result.qa == [stale_id]
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
+@pytest.mark.parametrize(
+    ("command_prefix", "target_attr", "return_value"),
+    [
+        (["parse"], "paperlab.cli.parse_cmd.parse_path", None),
+        (["summarize"], "paperlab.cli.summarize_cmd.summarize_path", []),
+        (["qa"], "paperlab.cli.qa_cmd.qa_path", []),
+        (["citations", "forward"], "paperlab.cli.citations_cmd.citations_forward_cmd", []),
+    ],
+)
+def test_cli_paper_ids_accepts_comma_separated_and_repeated(
+    monkeypatch, command_prefix, target_attr, return_value
+) -> None:
+    from paperlab.cli.parse_cmd import ParseResult
+
+    captured: list[list[int] | None] = []
+
+    def fake_handler(*args, **kwargs):
+        captured.append(kwargs.get("paper_ids"))
+        return ParseResult() if return_value is None else return_value
+
+    monkeypatch.setattr(target_attr, fake_handler)
+    runner = CliRunner()
+
+    comma_res = runner.invoke(cli, [*command_prefix, "/tmp/proj", "--paper-ids", "1,2,3"])
+    assert comma_res.exit_code == 0, comma_res.output
+
+    repeated_res = runner.invoke(
+        cli, [*command_prefix, "/tmp/proj", "--paper-ids", "1", "--paper-ids", "2"]
+    )
+    assert repeated_res.exit_code == 0, repeated_res.output
+
+    mixed_res = runner.invoke(
+        cli, [*command_prefix, "/tmp/proj", "--paper-ids", "1, 2", "--paper-ids", "3"]
+    )
+    assert mixed_res.exit_code == 0, mixed_res.output
+
+    assert captured == [[1, 2, 3], [1, 2], [1, 2, 3]]
+
+
+@pytest.mark.parametrize("bad_value", ["abc", "1,abc,3", "1,,2", ","])
+def test_cli_paper_ids_rejects_invalid_values(bad_value: str) -> None:
+    runner = CliRunner()
+    result = runner.invoke(cli, ["summarize", "/tmp/proj", "--paper-ids", bad_value])
+    assert result.exit_code == 2
+    assert "Invalid value for '--paper-ids'" in result.output
+
+
+def test_cli_summarize_and_qa_fail_fast_propagate_first_worker_exception(monkeypatch) -> None:
+    project_root = _build_project_root()
+    imports = project_root / "imports"
+    imports.mkdir(parents=True)
+    (imports / "a.pdf").write_bytes(b"a")
+    (imports / "b.pdf").write_bytes(b"b")
+
+    try:
+        from paperlab.cli.ingest_cmd import ingest_path
+        from paperlab.cli.init_cmd import init_project
+
+        db_path = init_project(project_root)
+        ingest_path(project_root, imports)
+
+        with sqlite3.connect(db_path) as conn:
+            conn.execute("UPDATE papers SET parse_status = 'done'")
+            conn.commit()
+
+        summary_calls: list[int] = []
+
+        def fail_summary(root, pid):
+            summary_calls.append(pid)
+            raise ValueError(f"summary boom {pid}")
+
+        qa_calls: list[int] = []
+
+        def fail_qa(root, pid):
+            qa_calls.append(pid)
+            raise ValueError(f"qa boom {pid}")
+
+        monkeypatch.setattr("paperlab.cli.summarize_cmd.summarize_paper", fail_summary)
+        monkeypatch.setattr("paperlab.cli.qa_cmd.generate_qa", fail_qa)
+
+        runner = CliRunner()
+
+        sum_result = runner.invoke(cli, ["summarize", str(project_root), "--fail-fast"])
+        assert sum_result.exit_code != 0
+        assert isinstance(sum_result.exception, ValueError)
+        assert "summary boom" in str(sum_result.exception)
+        assert len(summary_calls) == 1
+
+        qa_result = runner.invoke(cli, ["qa", str(project_root), "--fail-fast"])
+        assert qa_result.exit_code != 0
+        assert isinstance(qa_result.exception, ValueError)
+        assert "qa boom" in str(qa_result.exception)
+        assert len(qa_calls) == 1
     finally:
         shutil.rmtree(project_root, ignore_errors=True)

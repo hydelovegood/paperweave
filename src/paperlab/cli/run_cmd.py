@@ -32,12 +32,11 @@ def run_path(
     concurrency: int = 1,
     force_pubmed_arxiv: bool = False,
 ) -> RunResult:
-    process_all = all_ or force
     ingest_result = ingest_path(project_root, target, recursive=recursive)
     parse_result = parse_path(
         project_root,
-        changed=not process_all,
-        all_=process_all,
+        changed=not all_,
+        all_=all_,
         force=force,
         fail_fast=fail_fast,
         concurrency=concurrency,
@@ -45,16 +44,16 @@ def run_path(
     )
     summarized = summarize_path(
         project_root,
-        changed=not process_all,
-        all_=process_all,
+        changed=not all_,
+        all_=all_,
         force=force,
         fail_fast=fail_fast,
         concurrency=concurrency,
     )
     qa_completed = qa_path(
         project_root,
-        changed=not process_all,
-        all_=process_all,
+        changed=not all_,
+        all_=all_,
         force=force,
         fail_fast=fail_fast,
         concurrency=concurrency,
