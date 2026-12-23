@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -39,6 +40,12 @@ def export_summary(
     sort_by: str = "id",
     companion_path: Path | str | None = None,
 ) -> int:
+    """Export completed paper summaries to Markdown, embedding tracked forward citations.
+
+    Known boundary: papers that have tracked forward citations in ``citation_edges``
+    but no generated summary in ``summaries`` (or ``summary_status != 'done'``) will
+    not appear in ``summary.md``.
+    """
     order = validate_sort_by(sort_by)
     db = Path(db_path).expanduser().resolve()
     out = Path(output_path).expanduser().resolve()
@@ -50,6 +57,7 @@ def export_summary(
 
         summaries_by_paper: dict[int, str] = {}
         qa_paper_ids: set[int] = set()
+        citations_by_paper: dict[int, list[dict]] = {}
         if scope_ids:
             placeholders = ", ".join("?" for _ in scope_ids)
             summary_rows = conn.execute(
@@ -75,12 +83,19 @@ def export_summary(
             ).fetchall()
             qa_paper_ids = {row[0] for row in qa_rows}
 
+            exported_ids = [
+                paper.paper_id
+                for paper in papers
+                if paper.summary_status == "done" and paper.paper_id in summaries_by_paper
+            ]
+            citations_by_paper = _load_forward_citations(conn, exported_ids)
+
     exported: list[PaperExportMeta] = []
     omitted: list[OmittedPaper] = []
     for paper in papers:
         if paper.summary_status == "done" and paper.paper_id in summaries_by_paper:
             exported.append(paper)
-        else:
+        elif paper.summary_status != "skipped":
             status = (
                 "done (no summary)"
                 if paper.summary_status == "done"
@@ -129,7 +144,10 @@ def export_summary(
             render_metadata_block(paper, companion_link=companion_link),
         ]
         if body:
-            section_lines.extend(["", body])
+            section_lines.extend(["", body.rstrip()])
+        citations = citations_by_paper.get(paper.paper_id)
+        if citations:
+            section_lines.extend(["", _render_forward_citations(citations)])
         section_lines.extend(["", "---", ""])
         parts.append("\n".join(section_lines))
 
@@ -139,3 +157,89 @@ def export_summary(
     out.write_text("\n".join(parts), encoding="utf-8")
     return len(exported)
 
+
+def _load_forward_citations(
+    conn: sqlite3.Connection,
+    paper_ids: list[int],
+) -> dict[int, list[dict]]:
+    if not paper_ids:
+        return {}
+
+    placeholders = ", ".join("?" for _ in paper_ids)
+    citation_rows = conn.execute(
+        f"""
+        SELECT DISTINCT
+            ce.cited_paper_id,
+            cp.id,
+            cp.canonical_title,
+            cp.year,
+            cp.journal,
+            cp.venue
+        FROM citation_edges ce
+        JOIN papers cp ON cp.id = ce.citing_paper_id
+        WHERE ce.cited_paper_id IN ({placeholders})
+        ORDER BY ce.cited_paper_id ASC, cp.year IS NULL ASC, cp.year DESC, cp.id ASC
+        """,
+        paper_ids,
+    ).fetchall()
+
+    if not citation_rows:
+        return {}
+
+    citing_ids = sorted({row[1] for row in citation_rows})
+    link_placeholders = ", ".join("?" for _ in citing_ids)
+    link_rows = conn.execute(
+        f"""
+        SELECT paper_id, link_type, url, is_open_access
+        FROM external_links
+        WHERE paper_id IN ({link_placeholders})
+        ORDER BY
+            paper_id ASC,
+            is_open_access DESC,
+            CASE WHEN link_type = 'oa_pdf' THEN 0 ELSE 1 END ASC,
+            id ASC
+        """,
+        citing_ids,
+    ).fetchall()
+
+    best_link_by_paper: dict[int, tuple[str, str, int]] = {}
+    for citing_id, link_type, url, is_open_access in link_rows:
+        if citing_id not in best_link_by_paper and url:
+            best_link_by_paper[citing_id] = (link_type, url, int(bool(is_open_access)))
+
+    grouped: dict[int, list[dict]] = {}
+    for cited_id, citing_id, title, year, journal, venue in citation_rows:
+        link_info = best_link_by_paper.get(citing_id)
+        grouped.setdefault(cited_id, []).append(
+            {
+                "id": citing_id,
+                "title": title or f"Paper {citing_id}",
+                "year": year,
+                "venue": journal or venue,
+                "link_type": link_info[0] if link_info else None,
+                "url": link_info[1] if link_info else None,
+                "is_open_access": bool(link_info[2]) if link_info else False,
+            }
+        )
+    return grouped
+
+
+def _render_forward_citations(citations: list[dict]) -> str:
+    lines = ["## Forward Citations", ""]
+    for item in citations:
+        entry = f"- **{item['title']}**"
+        if item["year"] is not None:
+            entry += f" ({item['year']})"
+        if item["venue"]:
+            entry += f", *{item['venue']}*"
+        url = item["url"]
+        if url:
+            if item["is_open_access"]:
+                label = "OA PDF" if item["link_type"] == "oa_pdf" else "OA"
+            elif "doi.org/" in url.lower():
+                label = "DOI"
+            else:
+                label = "Link"
+            entry += f" — [{label}]({url})"
+        lines.append(entry)
+    return "\n".join(lines)

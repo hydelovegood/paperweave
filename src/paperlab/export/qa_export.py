@@ -84,7 +84,7 @@ def export_qa(
     for paper in papers:
         if paper.qa_status == "done" and qa_items_by_paper.get(paper.paper_id):
             exported.append(paper)
-        else:
+        elif paper.qa_status != "skipped":
             status = (
                 "done (no QA items)"
                 if paper.qa_status == "done"

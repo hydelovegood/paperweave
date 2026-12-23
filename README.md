@@ -165,6 +165,7 @@ citations:
 
 - 非 arXiv 的 PDF 解析质量全看 PyMuPDF 能抠出多少干净文本，扫描件基本没救
 - forward-citation 的 PDF 下载还没完全打通
+- `summary.md` 会在已生成摘要的论文末尾附带 `## Forward Citations`；如果某篇论文只追踪了 forward citations 但还没有生成摘要（`summaries` 中无记录），则不会出现在 `summary.md` 中
 - LLM 输出有结构校验，但重要论文还是建议自己扫一眼
 - 单人本地工具，没有 GUI，没有后台 worker，也没打算做成多人协作
 
