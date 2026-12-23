@@ -1,18 +1,36 @@
 from __future__ import annotations
 
+import math
+import random
+import threading
 import time
 from typing import Any
 
 import requests
 
-_session: requests.Session | None = None
+_thread_local = threading.local()
 
 
 def _get_session() -> requests.Session:
-    global _session
-    if _session is None:
-        _session = requests.Session()
-    return _session
+    session = getattr(_thread_local, "session", None)
+    if session is None:
+        session = requests.Session()
+        _thread_local.session = session
+    return session
+
+
+def _retry_delay(response: requests.Response, attempt: int, backoff_base: float) -> float:
+    headers = getattr(response, "headers", None) or {}
+    retry_after = headers.get("Retry-After") if "Retry-After" in headers else headers.get("retry-after")
+    if retry_after is not None:
+        try:
+            parsed = float(retry_after)
+            if math.isfinite(parsed) and parsed >= 0:
+                return parsed
+        except (TypeError, ValueError):
+            pass
+    base_delay = backoff_base * (2**attempt)
+    return base_delay + random.uniform(0, base_delay * 0.5)
 
 
 def get_json(
@@ -29,7 +47,7 @@ def get_json(
         response = _get_session().get(url, params=params, headers=headers, timeout=timeout)
         last_response = response
         if response.status_code in {429, 500, 502, 503, 504} and attempt < retries - 1:
-            time.sleep(backoff_base * (2**attempt))
+            time.sleep(_retry_delay(response, attempt, backoff_base))
             continue
         return response
     assert last_response is not None

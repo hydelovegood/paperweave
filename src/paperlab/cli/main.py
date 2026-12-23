@@ -160,7 +160,9 @@ def citations():
 @click.option("--year-start", type=int)
 @click.option("--year-end", type=int)
 @click.option("--max-results", type=int)
-def citations_forward(project_root, paper_ids, year_start, year_end, max_results):
+@click.option("--force", is_flag=True, help="Force rerun even if citations were already tracked")
+@click.option("--concurrency", type=int, default=1, show_default=True, help="Parallel citation tracking workers")
+def citations_forward(project_root, paper_ids, year_start, year_end, max_results, force, concurrency):
     """Track forward citations"""
     ids = list(paper_ids) if paper_ids else None
     citing = citations_cmd.citations_forward_cmd(
@@ -169,6 +171,8 @@ def citations_forward(project_root, paper_ids, year_start, year_end, max_results
         year_start=year_start,
         year_end=year_end,
         max_results=max_results,
+        force=force,
+        concurrency=concurrency,
     )
     log.info("Citation tracking complete: %d citing paper(s) found", len(citing))
 
