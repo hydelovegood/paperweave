@@ -4,7 +4,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-from paperlab.config import load_settings
+from paperlab.config import load_settings, read_prompt_file, validate_prompt_path
 from paperlab.llm.client import call_llm, extract_json_array
 from paperlab.llm.task_common import append_language_directive, infer_prompt_version, write_llm_log
 from paperlab.storage.db import db_connection
@@ -32,21 +32,23 @@ def generate_qa(project_root: Path | str, paper_id: int) -> list[dict]:
     paper_type = classify_paper(paper)
 
     if paper_type == "biomedical":
-        system_prompt_path = root / "configs" / "prompts" / "qa_biomed_v1.txt"
-        user_prompt_path = root / "configs" / "prompts" / "qa_biomed_user_v1.txt"
-        if not system_prompt_path.exists():
-            system_prompt_path = root / settings.prompts.qa_system
-            user_prompt_path = root / settings.prompts.qa_user
+        try:
+            system_prompt_path = validate_prompt_path(root, "qa_biomed_v1.txt")
+        except FileNotFoundError:
+            system_prompt_path = validate_prompt_path(root, settings.prompts.qa_system)
+            user_prompt_path = validate_prompt_path(root, settings.prompts.qa_user)
+        else:
+            user_prompt_path = validate_prompt_path(root, "qa_biomed_user_v1.txt")
         valid_types = BIOMED_QA_TYPES
     else:
-        system_prompt_path = root / settings.prompts.qa_system
-        user_prompt_path = root / settings.prompts.qa_user
+        system_prompt_path = validate_prompt_path(root, settings.prompts.qa_system)
+        user_prompt_path = validate_prompt_path(root, settings.prompts.qa_user)
         valid_types = QA_TYPES
 
-    system_prompt = system_prompt_path.read_text(encoding="utf-8")
+    system_prompt = read_prompt_file(root, system_prompt_path)
     system_prompt = append_language_directive(system_prompt, settings.llm.lang)
 
-    user_template = user_prompt_path.read_text(encoding="utf-8")
+    user_template = read_prompt_file(root, user_prompt_path)
     sections_text = "\n\n".join(
         f"## {s['name']}\n{s['text']}" for s in paper.get("sections", [])
     )

@@ -10,6 +10,8 @@ from paperlab.config.settings import (
     SecretSettings,
     load_settings,
     normalize_lang,
+    read_prompt_file,
+    validate_prompt_path,
 )
 
 __all__ = [
@@ -24,4 +26,6 @@ __all__ = [
     "SecretSettings",
     "load_settings",
     "normalize_lang",
+    "read_prompt_file",
+    "validate_prompt_path",
 ]
