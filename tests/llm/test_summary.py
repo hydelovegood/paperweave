@@ -562,3 +562,134 @@ def test_summarize_paper_persists_biomedical_evidence_anchors(monkeypatch):
         assert json.loads(evidence_raw) == biomed_summary["evidence_anchors"]
     finally:
         shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_summarize_paper_rejects_symlinked_standard_prompt_without_calling_llm(tmp_path, monkeypatch):
+    from paperlab.cli.init_cmd import init_project
+
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+    _write_project_files(project_root)
+    db_path = init_project(project_root)
+
+    now = "2026-04-10T00:00:00+00:00"
+    with sqlite3.connect(db_path) as conn:
+        cursor = conn.execute(
+            "INSERT INTO papers (paper_uid, parse_status, summary_status, enrich_status, qa_status, graph_status, created_at, updated_at) "
+            "VALUES ('p-sym', 'done', 'pending', 'pending', 'pending', 'pending', ?, ?)",
+            (now, now),
+        )
+        paper_id = cursor.lastrowid
+        conn.commit()
+    _setup_parsed_paper(project_root, paper_id)
+
+    canary = tmp_path / "canary.txt"
+    canary.write_text("CANARY_SUMMARY_SYMLINK", encoding="utf-8")
+    prompt_path = project_root / "configs" / "prompts" / "summary_system_v1.txt"
+    prompt_path.unlink()
+    prompt_path.symlink_to(canary)
+
+    called = False
+
+    def fail_if_called(*args, **kwargs):
+        nonlocal called
+        called = True
+        raise AssertionError("call_llm must not be called")
+
+    monkeypatch.setattr("paperlab.llm.summary.call_llm", fail_if_called)
+
+    with pytest.raises(ValueError, match="configs/prompts/summary_system_v1.txt"):
+        summarize_paper(project_root, paper_id)
+    assert called is False
+
+
+def test_summarize_paper_rejects_symlinked_biomed_prompt_without_calling_llm(tmp_path, monkeypatch):
+    from paperlab.cli.init_cmd import init_project
+
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+    _write_project_files(project_root)
+    db_path = init_project(project_root)
+
+    now = "2026-04-10T00:00:00+00:00"
+    with sqlite3.connect(db_path) as conn:
+        cursor = conn.execute(
+            "INSERT INTO papers (paper_uid, parse_status, summary_status, enrich_status, qa_status, graph_status, created_at, updated_at) "
+            "VALUES ('p-bio-sym', 'done', 'pending', 'pending', 'pending', 'pending', ?, ?)",
+            (now, now),
+        )
+        paper_id = cursor.lastrowid
+        conn.commit()
+    _setup_parsed_paper(project_root, paper_id)
+
+    canary = tmp_path / "canary_biomed.txt"
+    canary.write_text("CANARY_BIOMED_SUMMARY", encoding="utf-8")
+    biomed_prompt = project_root / "configs" / "prompts" / "summary_biomed_v1.txt"
+    biomed_prompt.unlink(missing_ok=True)
+    biomed_prompt.symlink_to(canary)
+
+    monkeypatch.setattr("paperlab.parsing.classifier.classify_paper", lambda paper: "biomedical")
+    called = False
+
+    def fail_if_called(*args, **kwargs):
+        nonlocal called
+        called = True
+        raise AssertionError("call_llm must not be called")
+
+    monkeypatch.setattr("paperlab.llm.summary.call_llm", fail_if_called)
+
+    with pytest.raises(ValueError, match="configs/prompts/summary_biomed_v1.txt"):
+        summarize_paper(project_root, paper_id)
+    assert called is False
+
+
+def test_summarize_paper_uses_valid_regular_biomed_prompts(tmp_path, monkeypatch):
+    from paperlab.cli.init_cmd import init_project
+
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+    _write_project_files(project_root)
+    (project_root / "configs" / "prompts" / "summary_biomed_v1.txt").write_text(
+        "biomed system {research_context}", encoding="utf-8"
+    )
+    (project_root / "configs" / "prompts" / "summary_biomed_user_v1.txt").write_text(
+        "biomed user {paper_title}", encoding="utf-8"
+    )
+    db_path = init_project(project_root)
+
+    now = "2026-04-10T00:00:00+00:00"
+    with sqlite3.connect(db_path) as conn:
+        cursor = conn.execute(
+            "INSERT INTO papers (paper_uid, parse_status, summary_status, enrich_status, qa_status, graph_status, created_at, updated_at) "
+            "VALUES ('p-bio-ok', 'done', 'pending', 'pending', 'pending', 'pending', ?, ?)",
+            (now, now),
+        )
+        paper_id = cursor.lastrowid
+        conn.commit()
+    _setup_parsed_paper(project_root, paper_id)
+
+    monkeypatch.setattr("paperlab.parsing.classifier.classify_paper", lambda paper: "biomedical")
+    captured: dict[str, str] = {}
+
+    def fake_call_llm(**kwargs):
+        captured["system_prompt"] = kwargs["system_prompt"]
+        captured["user_prompt"] = kwargs["user_prompt"]
+        return json.dumps({
+            "study_question": "Q",
+            "study_design": "RCT",
+            "participants": "100",
+            "intervention": "X",
+            "comparator": "Placebo",
+            "primary_outcome": "BP",
+            "main_findings": "Lowered",
+            "limitations_bias": "Small",
+            "clinical_relevance": "High",
+            "evidence_anchors": [],
+        })
+
+    monkeypatch.setattr("paperlab.llm.summary.call_llm", fake_call_llm)
+
+    result = summarize_paper(project_root, paper_id)
+    assert result["study_design"] == "RCT"
+    assert "biomed system" in captured["system_prompt"]
+    assert "biomed user" in captured["user_prompt"]
