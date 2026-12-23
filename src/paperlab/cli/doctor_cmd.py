@@ -8,6 +8,13 @@ from paperlab.config.settings import REQUIRED_PROMPT_FILES
 
 log = logging.getLogger(__name__)
 
+DEPENDENCY_DISPLAY_NAMES: dict[str, str] = {
+    "openai": "openai",
+    "requests": "requests",
+    "fitz": "PyMuPDF",
+    "deepxiv_sdk": "deepxiv-sdk",
+}
+
 
 def run_doctor(project_root: Path | str, check_llm: bool = False) -> dict:
     root = Path(project_root).expanduser().resolve()
@@ -54,3 +61,44 @@ def _dependency_status() -> dict[str, bool]:
         except ImportError:
             results[module_name] = False
     return results
+
+
+def format_doctor_report(report: dict, project_root: Path | str) -> list[str]:
+    root_str = str(project_root)
+    lines: list[str] = []
+
+    if report.get("config"):
+        lines.append(f"{'[OK]':<6} Config (configs/app.yaml)")
+    else:
+        lines.append(f"{'[FAIL]':<6} Config (configs/app.yaml) -> Run: paperweave init {root_str}")
+
+    if report.get("prompts"):
+        lines.append(f"{'[OK]':<6} Prompts (configs/prompts/)")
+    else:
+        lines.append(f"{'[FAIL]':<6} Prompts (configs/prompts/) -> Run: paperweave init {root_str}")
+
+    if report.get("database"):
+        lines.append(f"{'[OK]':<6} Database")
+    else:
+        lines.append(f"{'[FAIL]':<6} Database -> Run: paperweave init {root_str}")
+
+    dependencies = report.get("dependencies") or {}
+    for module_name, available in dependencies.items():
+        package_name = DEPENDENCY_DISPLAY_NAMES.get(module_name, module_name)
+        if available:
+            lines.append(f"{'[OK]':<6} Package: {package_name}")
+        else:
+            lines.append(f"{'[FAIL]':<6} Package: {package_name} -> Run: pip install {package_name}")
+
+    llm_check = report.get("llm_check")
+    if llm_check is None:
+        lines.append(f"{'[SKIP]':<6} LLM connectivity (pass --check-llm to verify)")
+    elif isinstance(llm_check, dict) and llm_check.get("status") == "ok":
+        lines.append(f"{'[OK]':<6} LLM connectivity")
+    else:
+        lines.append(
+            f"{'[FAIL]':<6} LLM connectivity -> Check OPENAI_API_KEY and llm.base_url in configs/app.yaml"
+        )
+
+    return lines
+

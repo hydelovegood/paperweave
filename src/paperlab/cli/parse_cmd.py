@@ -1,10 +1,18 @@
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from paperlab.cli.display import (
+    echo_progress,
+    echo_stage_count,
+    echo_stderr,
+    resolve_paper_labels,
+    truncate_label,
+)
 from paperlab.config import load_settings
 from paperlab.parsing.pipeline import parse_and_persist
 from paperlab.storage.db import db_connection
@@ -46,24 +54,49 @@ def parse_path(
     completed: list[int] = []
     failed: list[int] = []
 
-    for paper_id in target_ids:
+    if not target_ids:
+        echo_stderr("No papers to parse.")
+        return ParseResult(completed=completed, failed=failed)
+
+    total = len(target_ids)
+    labels = resolve_paper_labels(db_path, target_ids)
+    echo_stage_count("Parsing", total)
+
+    for index, paper_id in enumerate(target_ids, start=1):
+        label = labels.get(paper_id, f"paper #{paper_id}")
+        start = time.monotonic()
         try:
             input_path = _primary_file_path(db_path, paper_id)
             if input_path is None:
                 raise FileNotFoundError(f"No primary file for paper {paper_id}")
-            parse_and_persist(root, paper_id, input_path, deepxiv_token=settings.secrets.deepxiv_token)
+            parsed = parse_and_persist(root, paper_id, input_path, deepxiv_token=settings.secrets.deepxiv_token)
             _mark_parse_done(db_path, paper_id)
             completed.append(paper_id)
-            log.info("Parsed paper %d", paper_id)
+            parsed_title = (getattr(parsed, "title", None) or "").strip()
+            display_label = truncate_label(parsed_title) if parsed_title else label
+            echo_progress(
+                index,
+                total,
+                paper_id,
+                display_label,
+                elapsed=time.monotonic() - start,
+                status="OK",
+            )
         except Exception as exc:
             _mark_parse_failed(db_path, paper_id)
             failed.append(paper_id)
-            log.warning("Failed to parse paper %d: %s", paper_id, exc)
+            echo_progress(
+                index,
+                total,
+                paper_id,
+                label,
+                elapsed=time.monotonic() - start,
+                status="WARN",
+                detail=str(exc),
+            )
+            log.debug("Failed to parse paper %d", paper_id, exc_info=True)
             if fail_fast:
                 raise
-
-    if not target_ids:
-        log.info("No papers to parse.")
 
     return ParseResult(completed=completed, failed=failed)
 
