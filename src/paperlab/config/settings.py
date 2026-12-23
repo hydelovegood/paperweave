@@ -106,12 +106,14 @@ def load_settings(
 
     return PaperLabSettings(
         root_dir=root,
-        database=DatabaseSettings(path=_as_path(config_data["database"]["path"])),
+        database=DatabaseSettings(
+            path=_as_contained_path(root, config_data["database"]["path"], "database.path"),
+        ),
         paths=PathsSettings(
-            parsed_dir=_as_path(config_data["paths"]["parsed_dir"]),
-            cache_dir=_as_path(config_data["paths"]["cache_dir"]),
-            export_dir=_as_path(config_data["paths"]["export_dir"]),
-            logs_dir=_as_path(config_data["paths"]["logs_dir"]),
+            parsed_dir=_as_contained_path(root, config_data["paths"]["parsed_dir"], "paths.parsed_dir"),
+            cache_dir=_as_contained_path(root, config_data["paths"]["cache_dir"], "paths.cache_dir"),
+            export_dir=_as_contained_path(root, config_data["paths"]["export_dir"], "paths.export_dir"),
+            logs_dir=_as_contained_path(root, config_data["paths"]["logs_dir"], "paths.logs_dir"),
         ),
         llm=LLMSettings(
             base_url=str(config_data["llm"].get("base_url", "https://open.bigmodel.cn/api/coding/paas/v4")),
@@ -128,8 +130,8 @@ def load_settings(
             download_oa_only=_as_bool(config_data["citations"]["download_oa_only"]),
         ),
         export=ExportSettings(
-            summary_file=_as_path(config_data["export"]["summary_file"]),
-            qa_file=_as_path(config_data["export"]["qa_file"]),
+            summary_file=_as_contained_path(root, config_data["export"]["summary_file"], "export.summary_file"),
+            qa_file=_as_contained_path(root, config_data["export"]["qa_file"], "export.qa_file"),
         ),
         secrets=SecretSettings(
             deepxiv_token=merged_env.get("DEEPXIV_TOKEN", ""),
@@ -167,8 +169,28 @@ def _load_prompt_file(root: Path, filename: str, *, required: bool) -> Path | No
     return prompt_path.relative_to(root)
 
 
-def _as_path(value: Any) -> Path:
-    return Path(str(value))
+def _as_contained_path(root: Path, value: Any, field_name: str) -> Path:
+    if not isinstance(value, (str, Path)):
+        raise ValueError(f"Invalid path for '{field_name}': must be a non-empty path within the project root")
+    raw = str(value)
+    if not raw.strip() or "\x00" in raw:
+        raise ValueError(f"Invalid path for '{field_name}': must be a non-empty path within the project root")
+
+    raw_path = Path(raw)
+    expanded = raw_path.expanduser()
+    if raw_path.is_absolute() or expanded.is_absolute():
+        raise ValueError(f"Invalid path for '{field_name}': path must be relative and stay within the project root")
+
+    root_resolved = root.resolve()
+    try:
+        resolved = (root_resolved / expanded).resolve()
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(f"Invalid path for '{field_name}': path must stay within the project root") from exc
+
+    if not resolved.is_relative_to(root_resolved):
+        raise ValueError(f"Invalid path for '{field_name}': path must stay within the project root")
+
+    return resolved.relative_to(root_resolved)
 
 
 def _as_bool(value: Any) -> bool:
