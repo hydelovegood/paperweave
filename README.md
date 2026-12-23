@@ -46,46 +46,50 @@ NCBI_API_KEY=
 
 ### 一条命令跑完
 
+在项目目录中直接运行（所有命令默认 `--project-root .`，需要操作其他目录时再显式传 `--project-root <path>`）：
+
 ```bash
-paperweave init C:\research\paperweave
-paperweave run C:\research\paperweave C:\papers\my-study --recursive
+paperweave init
+paperweave run C:\papers\my-study --recursive
 ```
 
-`run` 默认执行 `ingest -> parse -> summarize -> qa -> export`。产物在：
+`run` 默认执行 `ingest -> parse -> summarize -> qa -> export`（增量模式，仅处理新增或变更论文）。产物在：
 
 - `data/exports/summary.md`
 - `data/exports/QA.md`
 
-想在第一个报错处停下来就加 `--fail-fast`；论文多的话可以加 `--concurrency 4` 让 summarize/qa 阶段并发调 LLM。
+想在第一个报错处停下来就加 `--fail-fast`；论文多的话可以加 `--concurrency 4` 让 summarize/qa 阶段并发调 LLM；需要全量强制重跑已完成的论文时，请显式传入 `--all --force`。
 
 ## 常用命令
 
 ```bash
-# 初始化 / 导入
-paperweave init C:\research\paperweave
-paperweave ingest C:\research\paperweave C:\papers --recursive
+# 初始化 / 导入（默认使用当前目录，或通过 --project-root 指定其他项目目录）
+paperweave init
+paperweave init --project-root C:\research\paperweave
+paperweave ingest C:\papers --recursive
 
-# 解析（一般 --changed 就够了）
-paperweave parse C:\research\paperweave --changed
-paperweave parse C:\research\paperweave --all
+# 解析（默认即为增量模式，只处理未完成或变更的论文）
+paperweave parse
+paperweave parse --all
 
-# 摘要和 QA
-paperweave summarize C:\research\paperweave --changed
-paperweave qa C:\research\paperweave --changed
+# 摘要和 QA（默认增量模式，支持 --fail-fast）
+paperweave summarize
+paperweave qa
 
-# 换了 prompt 想强制重跑某几篇
-paperweave summarize C:\research\paperweave --paper-ids 1 2 3 --force
+# 换了 prompt 想强制重跑某几篇（支持逗号分隔或重复传入 --paper-ids）
+paperweave summarize --paper-ids 1,2,3 --force --fail-fast
+paperweave qa --paper-ids 1 --paper-ids 2 --force --fail-fast
 
 # 追踪 forward citations
-paperweave citations forward C:\research\paperweave --paper-ids 9 --year-start 2024 --year-end 2026 --max-results 20
+paperweave citations forward --paper-ids 9 --year-start 2024 --year-end 2026 --max-results 20
 
 # 手动导出（run 里其实会自动跑）
-paperweave export summary C:\research\paperweave
-paperweave export qa C:\research\paperweave
+paperweave export summary
+paperweave export qa
 
 # 环境自检，--check-llm 会真的发一次最小请求
-paperweave doctor C:\research\paperweave
-paperweave doctor C:\research\paperweave --check-llm
+paperweave doctor
+paperweave doctor --check-llm
 ```
 
 ## 数据流
@@ -157,9 +161,13 @@ citations:
   default_year_end: 2026
   default_max_results: 30
   download_oa_only: true
+
+export:
+  summary_file: data/exports/summary.md
+  qa_file: data/exports/QA.md
 ```
 
-`download_oa_only: true` 不会丢掉非 OA 的论文——找不到开放全文时还是会存 DOI / landing page 链接，它只是控制要不要主动去查 OA PDF。
+`export:` 块可选；若省略，默认回退到 `<export_dir>/summary.md` 和 `<export_dir>/QA.md`。`download_oa_only: true` 不会丢掉非 OA 的论文——找不到开放全文时还是会存 DOI / landing page 链接，它只是控制要不要主动去查 OA PDF。
 
 ## 已知的问题
 

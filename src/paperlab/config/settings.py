@@ -104,13 +104,20 @@ def load_settings(
         qa_user=_load_prompt_file(root, "qa_user_v1.txt", required=require_prompts),
     )
 
+    export_dir = _as_path(config_data["paths"]["export_dir"])
+    export_data = config_data.get("export")
+    if export_data is None:
+        export_data = {}
+    elif not isinstance(export_data, dict):
+        raise ValueError("Config section 'export' must be a mapping")
+
     return PaperLabSettings(
         root_dir=root,
         database=DatabaseSettings(path=_as_path(config_data["database"]["path"])),
         paths=PathsSettings(
             parsed_dir=_as_path(config_data["paths"]["parsed_dir"]),
             cache_dir=_as_path(config_data["paths"]["cache_dir"]),
-            export_dir=_as_path(config_data["paths"]["export_dir"]),
+            export_dir=export_dir,
             logs_dir=_as_path(config_data["paths"]["logs_dir"]),
         ),
         llm=LLMSettings(
@@ -128,8 +135,8 @@ def load_settings(
             download_oa_only=_as_bool(config_data["citations"]["download_oa_only"]),
         ),
         export=ExportSettings(
-            summary_file=_as_path(config_data["export"]["summary_file"]),
-            qa_file=_as_path(config_data["export"]["qa_file"]),
+            summary_file=_as_path(export_data.get("summary_file") or (export_dir / "summary.md")),
+            qa_file=_as_path(export_data.get("qa_file") or (export_dir / "QA.md")),
         ),
         secrets=SecretSettings(
             deepxiv_token=merged_env.get("DEEPXIV_TOKEN", ""),

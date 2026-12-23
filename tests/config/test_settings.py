@@ -99,3 +99,64 @@ def test_missing_prompt_path_raises_clear_error():
 
         with pytest.raises(FileNotFoundError, match="summary_system_v1.txt"):
             load_settings(root)
+
+
+def test_load_settings_defaults_export_paths_when_export_section_omitted():
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        _write_project_files(root)
+        (root / "configs" / "app.yaml").write_text(
+            "\n".join(
+                [
+                    "database:",
+                    "  path: db/papers.db",
+                    "paths:",
+                    "  parsed_dir: data/parsed",
+                    "  cache_dir: data/cache",
+                    "  export_dir: custom/exports",
+                    "  logs_dir: data/logs",
+                    "llm:",
+                    "  summary_model: gpt-5.4",
+                    "  qa_model: gpt-5.4",
+                    "  lang: zh",
+                    "  max_retries: 2",
+                    "citations:",
+                    "  default_year_start: 2024",
+                    "  default_year_end: 2026",
+                    "  default_max_results: 30",
+                    "  download_oa_only: true",
+                ]
+            ),
+            encoding="utf-8",
+        )
+
+        settings = load_settings(root)
+
+        assert settings.export.summary_file == Path("custom/exports/summary.md")
+        assert settings.export.qa_file == Path("custom/exports/QA.md")
+
+
+def test_load_settings_accepts_readme_yaml_with_and_without_export():
+    import re
+
+    readme_path = Path(__file__).resolve().parents[2] / "README.md"
+    readme_text = readme_path.read_text(encoding="utf-8")
+    match = re.search(r"```yaml\n(.*?)```", readme_text, re.DOTALL)
+    assert match is not None
+    yaml_snippet = match.group(1)
+    assert "export:" in yaml_snippet
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        _write_project_files(root)
+
+        (root / "configs" / "app.yaml").write_text(yaml_snippet, encoding="utf-8")
+        with_export = load_settings(root)
+        assert with_export.export.summary_file == Path("data/exports/summary.md")
+        assert with_export.export.qa_file == Path("data/exports/QA.md")
+
+        without_export_yaml = yaml_snippet.split("export:")[0]
+        (root / "configs" / "app.yaml").write_text(without_export_yaml, encoding="utf-8")
+        without_export = load_settings(root)
+        assert without_export.export.summary_file == Path("data/exports/summary.md")
+        assert without_export.export.qa_file == Path("data/exports/QA.md")

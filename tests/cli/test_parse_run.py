@@ -248,7 +248,7 @@ def test_run_path_ingests_parses_summarizes_qa_and_exports(monkeypatch) -> None:
         shutil.rmtree(project_root, ignore_errors=True)
 
 
-def test_run_path_force_reprocesses_done_papers(monkeypatch) -> None:
+def test_run_path_force_without_all_skips_done_papers(monkeypatch) -> None:
     project_root = _build_project_root()
     imports = project_root / "imports"
     imports.mkdir(parents=True)
@@ -306,6 +306,73 @@ def test_run_path_force_reprocesses_done_papers(monkeypatch) -> None:
         from paperlab.cli.run_cmd import run_path
 
         result = run_path(project_root, imports, force=True)
+
+        assert parse_calls == 0
+        assert result.parse.completed == []
+        assert result.summarized == []
+        assert result.qa == []
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_run_path_all_and_force_reprocesses_done_papers(monkeypatch) -> None:
+    project_root = _build_project_root()
+    imports = project_root / "imports"
+    imports.mkdir(parents=True)
+    paper_path = imports / "paper.pdf"
+    paper_path.write_bytes(b"pdf")
+
+    try:
+        from paperlab.cli.ingest_cmd import ingest_path
+        from paperlab.cli.init_cmd import init_project
+
+        db_path = init_project(project_root)
+        ingest_path(project_root, paper_path)
+
+        parsed_dir = project_root / "data" / "parsed"
+        parsed_dir.mkdir(parents=True, exist_ok=True)
+        parsed_dir.joinpath("1.json").write_text(
+            json.dumps(_fake_paper("Done Paper").to_dict(), ensure_ascii=False),
+            encoding="utf-8",
+        )
+        with sqlite3.connect(db_path) as conn:
+            conn.execute(
+                "UPDATE papers SET canonical_title = 'Done Paper', parse_status = 'done', summary_status = 'done', qa_status = 'done'"
+            )
+            conn.execute(
+                """
+                INSERT INTO summaries (paper_id, version, lang, model_name, summary_json, summary_md, created_at)
+                VALUES (1, 'v1', 'zh', 'glm-5.1', '{}', '# Old', '2026-04-28T00:00:00+00:00')
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO qa_items (paper_id, version, qa_type, question, answer_text, created_at)
+                VALUES (1, 'v1', 'reviewer', 'Old?', 'Old.', '2026-04-28T00:00:00+00:00')
+                """
+            )
+            conn.commit()
+
+        parse_calls = 0
+
+        def fake_parse(project_root_arg, paper_id, input_path, deepxiv_token=None):
+            nonlocal parse_calls
+            parse_calls += 1
+            return _fake_paper("Done Paper")
+
+        monkeypatch.setattr("paperlab.cli.parse_cmd.parse_and_persist", fake_parse)
+        monkeypatch.setattr(
+            "paperlab.llm.summary.call_llm",
+            lambda *args, **kwargs: json.dumps(_sample_summary()),
+        )
+        monkeypatch.setattr(
+            "paperlab.llm.qa.call_llm",
+            lambda *args, **kwargs: json.dumps(_sample_qa()),
+        )
+
+        from paperlab.cli.run_cmd import run_path
+
+        result = run_path(project_root, imports, all_=True, force=True)
 
         assert parse_calls == 1
         assert result.parse.completed == [1]
