@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 from paperlab.enrich.http import get_json
+from paperlab.enrich.identifiers import encode_path_segment, normalize_doi
 
 _BASE = "https://api.openalex.org"
 
 
 def resolve_by_doi(doi: str, mailto: str = "") -> dict | None:
+    valid_doi = normalize_doi(doi)
+    if not valid_doi:
+        return None
     params = {"mailto": mailto} if mailto else {}
-    resp = get_json(f"{_BASE}/works/doi:{doi}", params=params, timeout=30)
+    resp = get_json(f"{_BASE}/works/doi:{encode_path_segment(valid_doi)}", params=params, timeout=30)
     if resp.status_code == 404:
         return None
     resp.raise_for_status()

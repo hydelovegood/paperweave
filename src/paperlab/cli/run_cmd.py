@@ -32,6 +32,7 @@ def run_path(
     force: bool = False,
     fail_fast: bool = False,
     concurrency: int = 1,
+    force_pubmed_arxiv: bool = False,
 ) -> RunResult:
     ingest_result = ingest_path(project_root, target, recursive=recursive)
     parse_result = parse_path(
@@ -40,6 +41,8 @@ def run_path(
         all_=all_,
         force=force,
         fail_fast=fail_fast,
+        concurrency=concurrency,
+        force_pubmed_arxiv=force_pubmed_arxiv,
     )
     if concurrency > 1:
         summarized, qa_completed = _run_summary_and_qa_concurrent(

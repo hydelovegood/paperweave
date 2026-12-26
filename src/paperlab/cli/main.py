@@ -93,7 +93,19 @@ def ingest(project_root, target, recursive):
 @click.option("--all", "all_", is_flag=True, help="All registered papers")
 @click.option("--force", is_flag=True, help="Force rerun for specified paper IDs")
 @click.option("--fail-fast", is_flag=True, help="Stop on first failed paper")
-def parse(project_root, paper_ids, changed, all_, force, fail_fast):
+@click.option(
+    "--concurrency",
+    type=click.IntRange(min=1),
+    default=1,
+    show_default=True,
+    help="Parallel workers for paper parsing",
+)
+@click.option(
+    "--pubmed-arxiv",
+    is_flag=True,
+    help="Run PubMed pre-enrichment even for non-biomedical arXiv preprints",
+)
+def parse(project_root, paper_ids, changed, all_, force, fail_fast, concurrency, pubmed_arxiv):
     """Parse registered PDFs"""
     ids = list(paper_ids) if paper_ids else None
     result = parse_cmd.parse_path(
@@ -103,6 +115,8 @@ def parse(project_root, paper_ids, changed, all_, force, fail_fast):
         all_=all_,
         force=force,
         fail_fast=fail_fast,
+        concurrency=concurrency,
+        force_pubmed_arxiv=pubmed_arxiv,
     )
     log.info("Parse complete")
     log.info("- parsed: %s", len(result.completed))
@@ -116,8 +130,19 @@ def parse(project_root, paper_ids, changed, all_, force, fail_fast):
 @click.option("--all", "all_", is_flag=True, help="Process all registered papers")
 @click.option("--force", is_flag=True, help="Force rerun stages within selected scope (combine with --all for all papers)")
 @click.option("--fail-fast", is_flag=True, help="Stop on first failed paper")
-@click.option("--concurrency", type=int, default=1, show_default=True, help="Parallel LLM calls for summary/QA")
-def run(project_root, target, recursive, all_, force, fail_fast, concurrency):
+@click.option(
+    "--concurrency",
+    type=click.IntRange(min=1),
+    default=1,
+    show_default=True,
+    help="Parallel workers for parse, summary, and QA stages",
+)
+@click.option(
+    "--pubmed-arxiv",
+    is_flag=True,
+    help="Run PubMed pre-enrichment even for non-biomedical arXiv preprints",
+)
+def run(project_root, target, recursive, all_, force, fail_fast, concurrency, pubmed_arxiv):
     """Run ingest, parse, summary, QA, and exports"""
     result = run_cmd.run_path(
         project_root,
@@ -127,6 +152,7 @@ def run(project_root, target, recursive, all_, force, fail_fast, concurrency):
         force=force,
         fail_fast=fail_fast,
         concurrency=concurrency,
+        force_pubmed_arxiv=pubmed_arxiv,
     )
     log.info("Run complete")
     log.info("- discovered: %s", result.ingest.discovered)
