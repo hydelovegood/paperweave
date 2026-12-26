@@ -40,6 +40,34 @@ def _cli_project_guard(project_root: str) -> Iterator[None]:
         ) from exc
 
 
+def _parse_paper_ids(
+    ctx: click.Context,
+    param: click.Parameter,
+    value: tuple[str, ...] | None,
+) -> tuple[int, ...]:
+    if not value:
+        return ()
+    parsed: list[int] = []
+    for raw in value:
+        for item in raw.split(","):
+            token = item.strip()
+            if not token:
+                raise click.BadParameter(
+                    f"Invalid paper ID in {raw!r}; expected comma-separated integers (e.g. 1,2,3).",
+                    ctx=ctx,
+                    param=param,
+                )
+            try:
+                parsed.append(int(token))
+            except ValueError as exc:
+                raise click.BadParameter(
+                    f"{token!r} is not a valid integer.",
+                    ctx=ctx,
+                    param=param,
+                ) from exc
+    return tuple(parsed)
+
+
 @click.group()
 def cli():
     """PaperWeave (溯源文库): local-first paper library CLI"""
@@ -70,12 +98,29 @@ def ingest(project_root, target, recursive):
 
 @cli.command()
 @click.argument("project_root")
-@click.option("--paper-ids", multiple=True, type=int, help="Specific paper IDs")
-@click.option("--changed", is_flag=True, help="Only changed or stale papers")
+@click.option(
+    "--paper-ids",
+    multiple=True,
+    callback=_parse_paper_ids,
+    help="Specific paper IDs (comma-separated or repeatable, e.g. 1,2,3)",
+)
+@click.option("--changed", is_flag=True, help="Only changed or stale papers (default)")
 @click.option("--all", "all_", is_flag=True, help="All registered papers")
 @click.option("--force", is_flag=True, help="Force rerun for specified paper IDs")
 @click.option("--fail-fast", is_flag=True, help="Stop on first failed paper")
-def parse(project_root, paper_ids, changed, all_, force, fail_fast):
+@click.option(
+    "--concurrency",
+    type=click.IntRange(min=1),
+    default=1,
+    show_default=True,
+    help="Parallel workers for paper parsing",
+)
+@click.option(
+    "--pubmed-arxiv",
+    is_flag=True,
+    help="Run PubMed pre-enrichment even for non-biomedical arXiv preprints",
+)
+def parse(project_root, paper_ids, changed, all_, force, fail_fast, concurrency, pubmed_arxiv):
     """Parse registered PDFs"""
     ids = list(paper_ids) if paper_ids else None
     with _cli_project_guard(project_root):
@@ -86,6 +131,8 @@ def parse(project_root, paper_ids, changed, all_, force, fail_fast):
             all_=all_,
             force=force,
             fail_fast=fail_fast,
+            concurrency=concurrency,
+            force_pubmed_arxiv=pubmed_arxiv,
         )
     log.info("Parse complete")
     log.info("- parsed: %s", len(result.completed))
@@ -99,10 +146,21 @@ def parse(project_root, paper_ids, changed, all_, force, fail_fast):
 @click.argument("target")
 @click.option("--recursive", is_flag=True, help="Recursively scan folders")
 @click.option("--all", "all_", is_flag=True, help="Process all registered papers")
-@click.option("--force", is_flag=True, help="Force rerun changed stages")
+@click.option("--force", is_flag=True, help="Force rerun stages within selected scope (combine with --all for all papers)")
 @click.option("--fail-fast", is_flag=True, help="Stop on first failed paper")
-@click.option("--concurrency", type=int, default=1, show_default=True, help="Parallel LLM calls for summary/QA")
-def run(project_root, target, recursive, all_, force, fail_fast, concurrency):
+@click.option(
+    "--concurrency",
+    type=click.IntRange(min=1),
+    default=1,
+    show_default=True,
+    help="Parallel workers for parse, summary, and QA stages",
+)
+@click.option(
+    "--pubmed-arxiv",
+    is_flag=True,
+    help="Run PubMed pre-enrichment even for non-biomedical arXiv preprints",
+)
+def run(project_root, target, recursive, all_, force, fail_fast, concurrency, pubmed_arxiv):
     """Run ingest, parse, summary, QA, and exports"""
     with _cli_project_guard(project_root):
         result = run_cmd.run_path(
@@ -113,6 +171,7 @@ def run(project_root, target, recursive, all_, force, fail_fast, concurrency):
             force=force,
             fail_fast=fail_fast,
             concurrency=concurrency,
+            force_pubmed_arxiv=pubmed_arxiv,
         )
     log.info("Run complete")
     log.info("- discovered: %s", result.ingest.discovered)
@@ -137,12 +196,18 @@ def run(project_root, target, recursive, all_, force, fail_fast, concurrency):
 
 @cli.command()
 @click.argument("project_root")
-@click.option("--paper-ids", multiple=True, type=int, help="Specific paper IDs")
-@click.option("--changed", is_flag=True, help="Only changed or stale papers")
+@click.option(
+    "--paper-ids",
+    multiple=True,
+    callback=_parse_paper_ids,
+    help="Specific paper IDs (comma-separated or repeatable, e.g. 1,2,3)",
+)
+@click.option("--changed", is_flag=True, help="Only changed or stale papers (default)")
 @click.option("--all", "all_", is_flag=True, help="All parsed papers")
 @click.option("--force", is_flag=True, help="Force rerun for specified paper IDs")
+@click.option("--fail-fast", is_flag=True, help="Stop on first failed paper")
 @click.option("--concurrency", type=int, default=1, show_default=True, help="Parallel LLM calls")
-def summarize(project_root, paper_ids, changed, all_, force, concurrency):
+def summarize(project_root, paper_ids, changed, all_, force, fail_fast, concurrency):
     """Generate structured summaries"""
     ids = list(paper_ids) if paper_ids else None
     with _cli_project_guard(project_root):
@@ -152,6 +217,7 @@ def summarize(project_root, paper_ids, changed, all_, force, concurrency):
             changed=changed or not all_,
             all_=all_,
             force=force,
+            fail_fast=fail_fast,
             concurrency=concurrency,
         )
     log.info("Summary complete")
@@ -163,12 +229,18 @@ def summarize(project_root, paper_ids, changed, all_, force, concurrency):
 
 @cli.command()
 @click.argument("project_root")
-@click.option("--paper-ids", multiple=True, type=int, help="Specific paper IDs")
-@click.option("--changed", is_flag=True, help="Only changed or stale papers")
+@click.option(
+    "--paper-ids",
+    multiple=True,
+    callback=_parse_paper_ids,
+    help="Specific paper IDs (comma-separated or repeatable, e.g. 1,2,3)",
+)
+@click.option("--changed", is_flag=True, help="Only changed or stale papers (default)")
 @click.option("--all", "all_", is_flag=True, help="All parsed papers")
 @click.option("--force", is_flag=True, help="Force rerun for specified paper IDs")
+@click.option("--fail-fast", is_flag=True, help="Stop on first failed paper")
 @click.option("--concurrency", type=int, default=1, show_default=True, help="Parallel LLM calls")
-def qa(project_root, paper_ids, changed, all_, force, concurrency):
+def qa(project_root, paper_ids, changed, all_, force, fail_fast, concurrency):
     """Generate deep Q&A"""
     ids = list(paper_ids) if paper_ids else None
     with _cli_project_guard(project_root):
@@ -178,6 +250,7 @@ def qa(project_root, paper_ids, changed, all_, force, concurrency):
             changed=changed or not all_,
             all_=all_,
             force=force,
+            fail_fast=fail_fast,
             concurrency=concurrency,
         )
     log.info("QA complete")
@@ -194,7 +267,12 @@ def citations():
 
 @citations.command("forward")
 @click.argument("project_root")
-@click.option("--paper-ids", multiple=True, type=int, help="Specific paper IDs")
+@click.option(
+    "--paper-ids",
+    multiple=True,
+    callback=_parse_paper_ids,
+    help="Specific paper IDs (comma-separated or repeatable, e.g. 1,2,3)",
+)
 @click.option("--year-start", type=int)
 @click.option("--year-end", type=int)
 @click.option("--max-results", type=int)

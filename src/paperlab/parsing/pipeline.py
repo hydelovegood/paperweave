@@ -6,8 +6,8 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
-from paperlab.config import load_settings
-from paperlab.enrich.biomed_pre_enrich import pre_enrich_biomed_metadata
+from paperlab.config import PaperLabSettings, load_settings
+from paperlab.enrich import biomed_pre_enrich
 from paperlab.parsing.canonical import CanonicalPaper
 from paperlab.parsing.deepxiv_parser import (
     DeepXivRecoverableError,
@@ -17,12 +17,6 @@ from paperlab.parsing.deepxiv_parser import (
 from paperlab.parsing.pdf_utils import extract_arxiv_id, read_pdf_head_text, read_pdf_text
 from paperlab.parsing.pymupdf_parser import parse_pdf
 from paperlab.storage.db import db_connection
-
-
-def _get_pmcid(db_path: Path, paper_id: int) -> str | None:
-    with db_connection(db_path) as conn:
-        row = conn.execute("SELECT pmcid FROM papers WHERE id = ?", (paper_id,)).fetchone()
-    return row[0] if row and row[0] else None
 
 
 def _get_biomed_metadata(db_path: Path, paper_id: int) -> dict:
@@ -62,6 +56,8 @@ def _parse_with_pmc_fallback(
     pmcid: str | None,
     input_path: Path | str,
     deepxiv_token: str | None = None,
+    *,
+    head_text: str | None = None,
 ) -> CanonicalPaper:
     if pmcid:
         from paperlab.enrich.pmc_client import fetch_fulltext_xml, parse_jats_xml
@@ -71,6 +67,12 @@ def _parse_with_pmc_fallback(
             if canonical:
                 return replace(canonical, pmcid=pmcid)
 
+    if head_text is not None and parse_document is _DEFAULT_PARSE_DOCUMENT:
+        return parse_document(
+            input_path=input_path,
+            deepxiv_token=deepxiv_token,
+            head_text=head_text,
+        )
     return parse_document(
         input_path=input_path,
         deepxiv_token=deepxiv_token,
@@ -80,6 +82,8 @@ def _parse_with_pmc_fallback(
 def parse_document(
     input_path: Path | str,
     deepxiv_token: str | None = None,
+    *,
+    head_text: str | None = None,
 ) -> CanonicalPaper:
     candidate = str(input_path).strip()
     direct_id = _extract_direct_arxiv_id(candidate)
@@ -89,7 +93,7 @@ def parse_document(
     resolved_path = Path(candidate).expanduser()
     if resolved_path.suffix.lower() == ".pdf":
         resolved_path = resolved_path.resolve()
-        text = read_pdf_head_text(resolved_path)
+        text = head_text if head_text is not None else read_pdf_head_text(resolved_path)
         arxiv_id = extract_arxiv_id(text)
 
         if arxiv_id:
@@ -119,6 +123,9 @@ def parse_document(
     return parse_pdf(resolved_path)
 
 
+_DEFAULT_PARSE_DOCUMENT = parse_document
+
+
 def _extract_direct_arxiv_id(value: str) -> str | None:
     direct_match = re.fullmatch(r"\d{4}\.\d{4,5}", value)
     return direct_match.group(0) if direct_match else None
@@ -129,27 +136,49 @@ def parse_and_persist(
     paper_id: int,
     input_path: Path | str,
     deepxiv_token: str | None = None,
+    *,
+    settings: PaperLabSettings | None = None,
+    initial_metadata: dict | None = None,
+    force_pubmed_arxiv: bool = False,
 ) -> CanonicalPaper:
     root = Path(project_root).expanduser().resolve()
-    settings = load_settings(root, require_prompts=False)
-    db_path = (root / settings.database.path).resolve()
-    pre_enrich_biomed_metadata(
+    resolved_settings = settings if settings is not None else load_settings(root, require_prompts=False)
+    db_path = (root / resolved_settings.database.path).resolve()
+
+    biomed_metadata = dict(initial_metadata) if initial_metadata is not None else _get_biomed_metadata(db_path, paper_id)
+
+    head_text: str | None = None
+    candidate = str(input_path).strip()
+    is_pdf_candidate = not _extract_direct_arxiv_id(candidate) and candidate.lower().endswith(".pdf")
+    if is_pdf_candidate and not (biomed_metadata.get("pmid") or biomed_metadata.get("pmcid")):
+        try:
+            head_text = biomed_pre_enrich.read_pdf_head_text(input_path, max_pages=2)
+        except Exception:
+            head_text = None
+
+    enriched = biomed_pre_enrich.pre_enrich_biomed_metadata(
         db_path=db_path,
         paper_id=paper_id,
         input_path=input_path,
-        ncbi_api_key=settings.secrets.ncbi_api_key,
+        ncbi_api_key=resolved_settings.secrets.ncbi_api_key,
+        existing_metadata=biomed_metadata,
+        head_text=head_text,
+        force_pubmed_arxiv=force_pubmed_arxiv,
     )
+    if isinstance(enriched, dict):
+        biomed_metadata = enriched
 
-    # Check if paper has PMCID (from prior resolve) -> prefer PMC full text
-    pmcid = _get_pmcid(db_path, paper_id)
+    # Check if paper has PMCID (from prior resolve or pre-enrich) -> prefer PMC full text
+    pmcid = biomed_metadata.get("pmcid") or None
     canonical = _parse_with_pmc_fallback(
         pmcid=pmcid,
         input_path=input_path,
-        deepxiv_token=deepxiv_token or settings.secrets.deepxiv_token,
+        deepxiv_token=deepxiv_token or resolved_settings.secrets.deepxiv_token,
+        head_text=head_text,
     )
-    canonical = _apply_biomed_metadata(canonical, _get_biomed_metadata(db_path, paper_id))
+    canonical = _apply_biomed_metadata(canonical, biomed_metadata)
 
-    parsed_dir = (root / settings.paths.parsed_dir).resolve()
+    parsed_dir = (root / resolved_settings.paths.parsed_dir).resolve()
     parsed_dir.mkdir(parents=True, exist_ok=True)
     parsed_json_path = parsed_dir / f"{paper_id}.json"
     parsed_json_path.write_text(

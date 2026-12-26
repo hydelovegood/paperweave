@@ -231,6 +231,189 @@ def test_export_summary_uses_only_latest_summary_per_paper():
         shutil.rmtree(project_root, ignore_errors=True)
 
 
+def _insert_citing_stub(
+    db_path: Path,
+    cited_paper_id: int,
+    *,
+    title: str,
+    year: int | None = None,
+    journal: str | None = None,
+    venue: str | None = None,
+    edge_source: str = "openalex",
+    links: list[tuple[str, str, int]] | None = None,
+) -> int:
+    now = "2026-04-10T00:00:00+00:00"
+    with sqlite3.connect(db_path) as conn:
+        cursor = conn.execute(
+            "INSERT INTO papers (paper_uid, canonical_title, year, journal, venue, parse_status, summary_status, qa_status, enrich_status, graph_status, citation_status, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, 'skipped', 'skipped', 'skipped', 'skipped', 'skipped', 'skipped', ?, ?)",
+            (f"paper-{uuid4()}", title, year, journal, venue, now, now),
+        )
+        citing_id = cursor.lastrowid
+        conn.execute(
+            "INSERT INTO citation_edges (citing_paper_id, cited_paper_id, edge_source, edge_type, confidence, created_at) "
+            "VALUES (?, ?, ?, 'cites', 1.0, ?)",
+            (citing_id, cited_paper_id, edge_source, now),
+        )
+        for link_type, url, is_oa in links or []:
+            conn.execute(
+                "INSERT INTO external_links (paper_id, link_type, url, source, is_open_access, is_downloaded, checked_at) "
+                "VALUES (?, ?, ?, 'citation_tracking', ?, 0, ?)",
+                (citing_id, link_type, url, is_oa, now),
+            )
+        conn.commit()
+    return citing_id
+
+
+def test_export_summary_embeds_forward_citations_deterministically():
+    project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    project_root.mkdir(parents=True, exist_ok=True)
+    _write_project_files(project_root)
+
+    try:
+        from paperlab.cli.init_cmd import init_project
+        db_path = init_project(project_root)
+
+        cited_id = _insert_paper_with_summary(db_path, "Classic Paper", "# Classic Paper\n\nSummary body.")
+        uncited_id = _insert_paper_with_summary(db_path, "Uncited Paper", "# Uncited Paper\n\nNo citations here.")
+        assert uncited_id > cited_id
+
+        _insert_citing_stub(
+            db_path,
+            cited_id,
+            title="Older Citing Work",
+            year=2024,
+            journal="ICML",
+            links=[("landing_page", "https://doi.org/10.1234/older", 0)],
+        )
+        _insert_citing_stub(
+            db_path,
+            cited_id,
+            title="Newer Citing Work A",
+            year=2025,
+            venue="NeurIPS",
+            links=[("oa_pdf", "https://example.com/newer-a.pdf", 1)],
+        )
+        _insert_citing_stub(
+            db_path,
+            cited_id,
+            title="Newer Citing Work B",
+            year=2025,
+            journal="Nature",
+            links=[],
+        )
+        _insert_citing_stub(
+            db_path,
+            cited_id,
+            title="Undated Citing Work",
+            year=None,
+            links=[("landing_page", "https://example.com/undated", 0)],
+        )
+
+        output_path = project_root / "data" / "exports" / "summary.md"
+        count = export_summary(db_path, output_path)
+
+        assert count == 2
+        content = output_path.read_text(encoding="utf-8")
+
+        classic_section, uncited_section = content.split("\n---\n", 1)
+        assert "## Forward Citations" in classic_section
+        assert "## Forward Citations" not in uncited_section
+
+        assert "- **Newer Citing Work A** (2025), *NeurIPS* — [OA PDF](https://example.com/newer-a.pdf)" in classic_section
+        assert "- **Newer Citing Work B** (2025), *Nature*" in classic_section
+        assert "- **Older Citing Work** (2024), *ICML* — [DOI](https://doi.org/10.1234/older)" in classic_section
+        assert "- **Undated Citing Work** — [Link](https://example.com/undated)" in classic_section
+
+        # Deterministic sort: year DESC, citing_paper_id ASC, NULL years last
+        assert classic_section.index("Newer Citing Work A") < classic_section.index("Newer Citing Work B")
+        assert classic_section.index("Newer Citing Work B") < classic_section.index("Older Citing Work")
+        assert classic_section.index("Older Citing Work") < classic_section.index("Undated Citing Work")
+
+        # Repeated exports produce identical output
+        first_export = content
+        export_summary(db_path, output_path)
+        assert output_path.read_text(encoding="utf-8") == first_export
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_export_summary_deduplicates_edges_and_prefers_oa_link():
+    project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    project_root.mkdir(parents=True, exist_ok=True)
+    _write_project_files(project_root)
+
+    try:
+        from paperlab.cli.init_cmd import init_project
+        db_path = init_project(project_root)
+
+        cited_id = _insert_paper_with_summary(db_path, "Seed Paper", "# Seed Paper\n\nBody.")
+        citing_id = _insert_citing_stub(
+            db_path,
+            cited_id,
+            title="Multi-source Citing Paper",
+            year=2025,
+            journal="Science",
+            edge_source="openalex",
+            links=[
+                ("landing_page", "https://doi.org/10.1234/multi", 0),
+                ("oa_pdf", "https://example.com/multi.pdf", 1),
+            ],
+        )
+
+        # Add a second edge from another source for the same citing/cited pair
+        with sqlite3.connect(db_path) as conn:
+            conn.execute(
+                "INSERT INTO citation_edges (citing_paper_id, cited_paper_id, edge_source, edge_type, confidence, created_at) "
+                "VALUES (?, ?, 'semanticscholar', 'cites', 1.0, '2026-04-10T00:00:00+00:00')",
+                (citing_id, cited_id),
+            )
+            conn.commit()
+
+        output_path = project_root / "data" / "exports" / "summary.md"
+        export_summary(db_path, output_path)
+        content = output_path.read_text(encoding="utf-8")
+
+        assert content.count("Multi-source Citing Paper") == 1
+        assert "[OA PDF](https://example.com/multi.pdf)" in content
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_export_summary_uses_single_connection(monkeypatch):
+    project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    project_root.mkdir(parents=True, exist_ok=True)
+    _write_project_files(project_root)
+
+    connect_calls = {"count": 0}
+    real_connect = sqlite3.connect
+
+    def counting_connect(*args, **kwargs):
+        connect_calls["count"] += 1
+        return real_connect(*args, **kwargs)
+
+    try:
+        from paperlab.cli.init_cmd import init_project
+        db_path = init_project(project_root)
+
+        cited_id = _insert_paper_with_summary(db_path, "Seed Paper", "# Seed Paper")
+        _insert_citing_stub(
+            db_path,
+            cited_id,
+            title="Citing Paper",
+            year=2025,
+            links=[("oa_pdf", "https://example.com/c.pdf", 1)],
+        )
+
+        monkeypatch.setattr("paperlab.storage.db.sqlite3.connect", counting_connect)
+        output_path = project_root / "data" / "exports" / "summary.md"
+        export_summary(db_path, output_path)
+
+        assert connect_calls["count"] == 1
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
 # --- QA export tests ---
 
 def test_export_qa_groups_items_by_paper_and_type():

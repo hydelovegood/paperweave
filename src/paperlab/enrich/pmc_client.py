@@ -5,6 +5,7 @@ import xml.etree.ElementTree as ET
 from uuid import uuid4
 
 from paperlab.enrich.http import get_json
+from paperlab.enrich.identifiers import encode_path_segment, validate_pmcid
 from paperlab.parsing.canonical import CanonicalPaper, CanonicalSection
 
 _EPMC_BASE = "https://www.ebi.ac.uk/europepmc/webservices/rest"
@@ -12,10 +13,11 @@ _EPMC_BASE = "https://www.ebi.ac.uk/europepmc/webservices/rest"
 
 def fetch_fulltext_xml(pmcid: str) -> str | None:
     """Fetch JATS full-text XML from Europe PMC. PMCID should be like 'PMC1234567'."""
-    if not pmcid:
+    valid_pmcid = validate_pmcid(pmcid)
+    if not valid_pmcid:
         return None
     resp = get_json(
-        f"{_EPMC_BASE}/{pmcid}/fullTextXML",
+        f"{_EPMC_BASE}/{encode_path_segment(valid_pmcid)}/fullTextXML",
         timeout=30,
     )
     if resp.status_code == 404:
