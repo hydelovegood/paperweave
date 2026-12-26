@@ -192,3 +192,45 @@ def test_task_runs_has_error_message_column_and_upgrades_legacy_db() -> None:
             assert existing == [("summary", "done", "data/logs/old.log", None)]
     finally:
         shutil.rmtree(tmp_root, ignore_errors=True)
+
+
+def test_db_connection_initializes_indexes_once_under_concurrency(monkeypatch) -> None:
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from paperlab.cli.init_cmd import init_project
+    from paperlab.storage import db as db_mod
+
+    tmp_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    tmp_root.mkdir(parents=True, exist_ok=True)
+    _write_project_files(tmp_root)
+
+    try:
+        db_path = init_project(str(tmp_root)).resolve()
+        with db_mod._indexed_paths_lock:
+            db_mod._indexed_paths.discard(db_path)
+
+        ensure_calls = 0
+        orig_ensure = db_mod._ensure_indexes
+
+        def counting_ensure(conn: sqlite3.Connection) -> bool:
+            nonlocal ensure_calls
+            ensure_calls += 1
+            return orig_ensure(conn)
+
+        monkeypatch.setattr(db_mod, "_ensure_indexes", counting_ensure)
+
+        barrier = threading.Barrier(8)
+
+        def worker(_idx: int) -> None:
+            barrier.wait()
+            with db_mod.db_connection(db_path) as conn:
+                conn.execute("SELECT 1").fetchone()
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(worker, range(8)))
+
+        assert ensure_calls == 1
+        assert db_path in db_mod._indexed_paths
+    finally:
+        shutil.rmtree(tmp_root, ignore_errors=True)
