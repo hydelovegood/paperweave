@@ -19,11 +19,27 @@ from paperlab.cli import (
 
 log = logging.getLogger(__name__)
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(message)s",
-    stream=sys.stdout,
+_NOISY_LOGGERS = (
+    "httpx",
+    "httpcore",
+    "httpx2",
+    "httpcore2",
+    "openai",
+    "urllib3",
 )
+
+
+def configure_logging(verbose: bool = False) -> None:
+    level = logging.DEBUG if verbose else logging.INFO
+    logging.basicConfig(
+        level=level,
+        format="%(message)s",
+        stream=sys.stderr,
+        force=True,
+    )
+    third_party_level = logging.DEBUG if verbose else logging.WARNING
+    for logger_name in _NOISY_LOGGERS:
+        logging.getLogger(logger_name).setLevel(third_party_level)
 
 
 def _parse_paper_ids(
@@ -55,8 +71,10 @@ def _parse_paper_ids(
 
 
 @click.group()
-def cli():
+@click.option("-v", "--verbose", is_flag=True, help="Enable verbose debug logging on stderr")
+def cli(verbose):
     """PaperWeave (溯源文库): local-first paper library CLI"""
+    configure_logging(verbose=verbose)
 
 
 @cli.command()
@@ -64,7 +82,7 @@ def cli():
 def init(root):
     """Initialize project"""
     init_cmd.init_project(root)
-    log.info("Project initialized at %s", root)
+    click.echo(f"Project initialized at {root}")
 
 
 @cli.command()
@@ -74,11 +92,11 @@ def init(root):
 def ingest(project_root, target, recursive):
     """Ingest PDFs"""
     result = ingest_cmd.ingest_path(project_root, target, recursive=recursive)
-    log.info("Ingest complete")
-    log.info("- discovered: %s", result.discovered)
-    log.info("- registered: %s", result.registered)
-    log.info("- updated: %s", result.updated)
-    log.info("- skipped_duplicates: %s", result.skipped_duplicates)
+    click.echo("Ingest complete")
+    click.echo(f"- discovered: {result.discovered}")
+    click.echo(f"- registered: {result.registered}")
+    click.echo(f"- updated: {result.updated}")
+    click.echo(f"- skipped_duplicates: {result.skipped_duplicates}")
 
 
 @cli.command()
@@ -118,9 +136,9 @@ def parse(project_root, paper_ids, changed, all_, force, fail_fast, concurrency,
         concurrency=concurrency,
         force_pubmed_arxiv=pubmed_arxiv,
     )
-    log.info("Parse complete")
-    log.info("- parsed: %s", len(result.completed))
-    log.info("- failed: %s", len(result.failed))
+    click.echo("Parse complete")
+    click.echo(f"- parsed: {len(result.completed)}")
+    click.echo(f"- failed: {len(result.failed)}")
 
 
 @cli.command()
@@ -154,16 +172,16 @@ def run(project_root, target, recursive, all_, force, fail_fast, concurrency, pu
         concurrency=concurrency,
         force_pubmed_arxiv=pubmed_arxiv,
     )
-    log.info("Run complete")
-    log.info("- discovered: %s", result.ingest.discovered)
-    log.info("- registered: %s", result.ingest.registered)
-    log.info("- updated: %s", result.ingest.updated)
-    log.info("- parsed: %s", len(result.parse.completed))
-    log.info("- parse_failed: %s", len(result.parse.failed))
-    log.info("- summarized: %s", len(result.summarized))
-    log.info("- qa: %s", len(result.qa))
-    log.info("- summary_exports: %s", result.summary_exports)
-    log.info("- qa_exports: %s", result.qa_exports)
+    click.echo("Run complete")
+    click.echo(f"- discovered: {result.ingest.discovered}")
+    click.echo(f"- registered: {result.ingest.registered}")
+    click.echo(f"- updated: {result.ingest.updated}")
+    click.echo(f"- parsed: {len(result.parse.completed)}")
+    click.echo(f"- parse_failed: {len(result.parse.failed)}")
+    click.echo(f"- summarized: {len(result.summarized)}")
+    click.echo(f"- qa: {len(result.qa)}")
+    click.echo(f"- summary_exports: {result.summary_exports}")
+    click.echo(f"- qa_exports: {result.qa_exports}")
 
 
 @cli.command()
@@ -191,7 +209,7 @@ def summarize(project_root, paper_ids, changed, all_, force, fail_fast, concurre
         fail_fast=fail_fast,
         concurrency=concurrency,
     )
-    log.info("Summary complete: %d paper(s) processed", len(completed))
+    click.echo(f"Summary complete: {len(completed)} paper(s) processed")
 
 
 @cli.command()
@@ -219,7 +237,7 @@ def qa(project_root, paper_ids, changed, all_, force, fail_fast, concurrency):
         fail_fast=fail_fast,
         concurrency=concurrency,
     )
-    log.info("QA complete: %d paper(s) processed", len(completed))
+    click.echo(f"QA complete: {len(completed)} paper(s) processed")
 
 
 @cli.group()
@@ -248,7 +266,7 @@ def citations_forward(project_root, paper_ids, year_start, year_end, max_results
         year_end=year_end,
         max_results=max_results,
     )
-    log.info("Citation tracking complete: %d citing paper(s) found", len(citing))
+    click.echo(f"Citation tracking complete: {len(citing)} citing paper(s) found")
 
 
 @cli.group("export")
@@ -260,14 +278,16 @@ def export_group():
 @click.argument("project_root")
 def export_summary(project_root):
     """Export summaries"""
-    export_cmd.export_summary_cmd(project_root)
+    count = export_cmd.export_summary_cmd(project_root)
+    click.echo(f"Export complete: {count} summary(ies) exported")
 
 
 @export_group.command("qa")
 @click.argument("project_root")
 def export_qa(project_root):
     """Export Q&A"""
-    export_cmd.export_qa_cmd(project_root)
+    count = export_cmd.export_qa_cmd(project_root)
+    click.echo(f"Export complete: {count} paper(s) QA exported")
 
 
 @cli.command()
@@ -276,8 +296,8 @@ def export_qa(project_root):
 def doctor(project_root, check_llm):
     """Validate project and environment health"""
     report = doctor_cmd.run_doctor(project_root, check_llm=check_llm)
-    for key, value in report.items():
-        log.info("%s: %s", key, value)
+    for line in doctor_cmd.format_doctor_report(report, project_root):
+        click.echo(line)
 
 
 def main():

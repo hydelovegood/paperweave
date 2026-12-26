@@ -2,11 +2,18 @@ from __future__ import annotations
 
 import json
 import logging
-from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+import time
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, as_completed, wait
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from paperlab.cli.display import (
+    echo_progress,
+    echo_stage_count,
+    echo_stderr,
+    truncate_label,
+)
 from paperlab.config import PaperLabSettings, load_settings
 from paperlab.parsing.pipeline import parse_and_persist
 from paperlab.storage.db import db_connection
@@ -27,6 +34,7 @@ class ParseResult:
 class _PaperParseInput:
     primary_file_path: Path | None
     initial_metadata: dict
+    display_label: str
 
 
 def parse_path(
@@ -56,8 +64,11 @@ def parse_path(
     )
 
     if not target_ids:
-        log.info("No papers to parse.")
+        echo_stderr("No papers to parse.")
         return ParseResult(completed=[], failed=[])
+
+    total = len(target_ids)
+    echo_stage_count("Parsing", total)
 
     if concurrency > 1:
         if fail_fast:
@@ -83,20 +94,42 @@ def parse_path(
     completed: list[int] = []
     failed: list[int] = []
 
-    for paper_id in target_ids:
-        ok = _parse_one_paper(
+    for index, paper_id in enumerate(target_ids, start=1):
+        paper_input = paper_inputs.get(paper_id)
+        fallback_label = paper_input.display_label if paper_input is not None else f"paper #{paper_id}"
+        display_label, elapsed, exc = _parse_one_paper(
             root=root,
             db_path=db_path,
             settings=settings,
             paper_id=paper_id,
-            paper_input=paper_inputs.get(paper_id),
-            fail_fast=fail_fast,
+            paper_input=paper_input,
+            fallback_label=fallback_label,
             force_pubmed_arxiv=force_pubmed_arxiv,
         )
-        if ok:
+        if exc is None:
             completed.append(paper_id)
+            echo_progress(
+                index,
+                total,
+                paper_id,
+                display_label,
+                elapsed=elapsed,
+                status="OK",
+            )
         else:
             failed.append(paper_id)
+            echo_progress(
+                index,
+                total,
+                paper_id,
+                display_label,
+                elapsed=elapsed,
+                status="WARN",
+                detail=str(exc),
+            )
+            log.debug("Failed to parse paper %d", paper_id, exc_info=exc)
+            if fail_fast:
+                raise exc
 
     return ParseResult(completed=completed, failed=failed)
 
@@ -111,32 +144,54 @@ def _parse_parallel_collect(
     concurrency: int,
     force_pubmed_arxiv: bool,
 ) -> ParseResult:
-    completed: list[int] = []
-    failed: list[int] = []
+    total = len(target_ids)
+    ok_ids: set[int] = set()
 
     with ThreadPoolExecutor(max_workers=concurrency) as pool:
-        futures: list[tuple[int, Future[bool]]] = [
-            (
-                paper_id,
-                pool.submit(
-                    _parse_one_paper,
-                    root=root,
-                    db_path=db_path,
-                    settings=settings,
-                    paper_id=paper_id,
-                    paper_input=paper_inputs.get(paper_id),
-                    fail_fast=False,
-                    force_pubmed_arxiv=force_pubmed_arxiv,
+        future_to_pid: dict[Future[tuple[str, float, Exception | None]], int] = {
+            pool.submit(
+                _parse_one_paper,
+                root=root,
+                db_path=db_path,
+                settings=settings,
+                paper_id=paper_id,
+                paper_input=paper_inputs.get(paper_id),
+                fallback_label=(
+                    paper_inputs[paper_id].display_label
+                    if paper_id in paper_inputs
+                    else f"paper #{paper_id}"
                 ),
-            )
+                force_pubmed_arxiv=force_pubmed_arxiv,
+            ): paper_id
             for paper_id in target_ids
-        ]
-        for paper_id, future in futures:
-            if future.result():
-                completed.append(paper_id)
+        }
+        for done_count, future in enumerate(as_completed(future_to_pid), start=1):
+            paper_id = future_to_pid[future]
+            display_label, elapsed, exc = future.result()
+            if exc is None:
+                ok_ids.add(paper_id)
+                echo_progress(
+                    done_count,
+                    total,
+                    paper_id,
+                    display_label,
+                    elapsed=elapsed,
+                    status="OK",
+                )
             else:
-                failed.append(paper_id)
+                echo_progress(
+                    done_count,
+                    total,
+                    paper_id,
+                    display_label,
+                    elapsed=elapsed,
+                    status="WARN",
+                    detail=str(exc),
+                )
+                log.debug("Failed to parse paper %d", paper_id, exc_info=exc)
 
+    completed = [paper_id for paper_id in target_ids if paper_id in ok_ids]
+    failed = [paper_id for paper_id in target_ids if paper_id not in ok_ids]
     return ParseResult(completed=completed, failed=failed)
 
 
@@ -150,8 +205,10 @@ def _parse_parallel_fail_fast(
     concurrency: int,
     force_pubmed_arxiv: bool,
 ) -> ParseResult:
+    total = len(target_ids)
     pending_iter = iter(target_ids)
-    in_flight: dict[Future[bool], int] = {}
+    in_flight: dict[Future[tuple[str, float, Exception | None]], int] = {}
+    done_count = 0
 
     pool = ThreadPoolExecutor(max_workers=concurrency)
     try:
@@ -164,7 +221,11 @@ def _parse_parallel_fail_fast(
                 settings=settings,
                 paper_id=paper_id,
                 paper_input=paper_inputs.get(paper_id),
-                fail_fast=True,
+                fallback_label=(
+                    paper_inputs[paper_id].display_label
+                    if paper_id in paper_inputs
+                    else f"paper #{paper_id}"
+                ),
                 force_pubmed_arxiv=force_pubmed_arxiv,
             )
             in_flight[fut] = paper_id
@@ -172,8 +233,29 @@ def _parse_parallel_fail_fast(
         while in_flight:
             done, _ = wait(in_flight.keys(), return_when=FIRST_COMPLETED)
             for fut in done:
-                in_flight.pop(fut)
-                fut.result()
+                paper_id = in_flight.pop(fut)
+                done_count += 1
+                display_label, elapsed, exc = fut.result()
+                if exc is not None:
+                    echo_progress(
+                        done_count,
+                        total,
+                        paper_id,
+                        display_label,
+                        elapsed=elapsed,
+                        status="WARN",
+                        detail=str(exc),
+                    )
+                    log.debug("Failed to parse paper %d", paper_id, exc_info=exc)
+                    raise exc
+                echo_progress(
+                    done_count,
+                    total,
+                    paper_id,
+                    display_label,
+                    elapsed=elapsed,
+                    status="OK",
+                )
                 next_id = next(pending_iter, None)
                 if next_id is not None:
                     new_fut = pool.submit(
@@ -183,7 +265,11 @@ def _parse_parallel_fail_fast(
                         settings=settings,
                         paper_id=next_id,
                         paper_input=paper_inputs.get(next_id),
-                        fail_fast=True,
+                        fallback_label=(
+                            paper_inputs[next_id].display_label
+                            if next_id in paper_inputs
+                            else f"paper #{next_id}"
+                        ),
                         force_pubmed_arxiv=force_pubmed_arxiv,
                     )
                     in_flight[new_fut] = next_id
@@ -205,15 +291,16 @@ def _parse_one_paper(
     settings: PaperLabSettings,
     paper_id: int,
     paper_input: _PaperParseInput | None,
-    fail_fast: bool,
+    fallback_label: str,
     force_pubmed_arxiv: bool,
-) -> bool:
+) -> tuple[str, float, Exception | None]:
+    start = time.monotonic()
     try:
         input_path = paper_input.primary_file_path if paper_input is not None else None
         if input_path is None:
             raise FileNotFoundError(f"No primary file for paper {paper_id}")
         if parse_and_persist is _DEFAULT_PARSE_AND_PERSIST:
-            parse_and_persist(
+            parsed = parse_and_persist(
                 root,
                 paper_id,
                 input_path,
@@ -223,20 +310,18 @@ def _parse_one_paper(
                 force_pubmed_arxiv=force_pubmed_arxiv,
             )
         else:
-            parse_and_persist(
+            parsed = parse_and_persist(
                 root,
                 paper_id,
                 input_path,
                 deepxiv_token=settings.secrets.deepxiv_token,
             )
-        log.info("Parsed paper %d", paper_id)
-        return True
+        parsed_title = (getattr(parsed, "title", None) or "").strip()
+        display_label = truncate_label(parsed_title) if parsed_title else fallback_label
+        return display_label, time.monotonic() - start, None
     except Exception as exc:
         _mark_parse_failed(db_path, paper_id)
-        log.warning("Failed to parse paper %d: %s", paper_id, exc)
-        if fail_fast:
-            raise
-        return False
+        return fallback_label, time.monotonic() - start, exc
 
 
 def _prepare_parse_batch(
@@ -289,6 +374,7 @@ def _prepare_parse_batch(
         unique_ids = list(dict.fromkeys(target_ids))
         metadata_by_id: dict[int, dict] = {}
         primary_path_by_id: dict[int, Path] = {}
+        primary_filename_by_id: dict[int, str] = {}
 
         for start in range(0, len(unique_ids), _SQLITE_IN_CHUNK_SIZE):
             chunk = unique_ids[start : start + _SQLITE_IN_CHUNK_SIZE]
@@ -315,7 +401,7 @@ def _prepare_parse_batch(
 
             file_rows = conn.execute(
                 f"""
-                SELECT pf.paper_id, f.path
+                SELECT pf.paper_id, f.path, f.filename
                 FROM files f
                 JOIN paper_files pf ON pf.file_id = f.id
                 WHERE pf.paper_id IN ({placeholders})
@@ -323,17 +409,27 @@ def _prepare_parse_batch(
                 """,
                 chunk,
             ).fetchall()
-            for paper_id, path_str in file_rows:
+            for paper_id, path_str, filename in file_rows:
                 if paper_id not in primary_path_by_id:
                     primary_path_by_id[paper_id] = Path(path_str)
+                    primary_filename_by_id[paper_id] = (filename or "").strip()
 
-    inputs = {
-        pid: _PaperParseInput(
+    inputs: dict[int, _PaperParseInput] = {}
+    for pid in unique_ids:
+        meta = metadata_by_id.get(pid, {})
+        title = (meta.get("title") or "").strip()
+        filename = primary_filename_by_id.get(pid, "")
+        if title:
+            label = truncate_label(title)
+        elif filename:
+            label = truncate_label(filename)
+        else:
+            label = f"paper #{pid}"
+        inputs[pid] = _PaperParseInput(
             primary_file_path=primary_path_by_id.get(pid),
-            initial_metadata=metadata_by_id.get(pid, {}),
+            initial_metadata=meta,
+            display_label=label,
         )
-        for pid in unique_ids
-    }
     return target_ids, inputs
 
 

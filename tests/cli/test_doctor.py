@@ -124,6 +124,69 @@ def test_doctor_reports_missing_prompts_without_crashing(monkeypatch):
         shutil.rmtree(project_root, ignore_errors=True)
 
 
+def test_doctor_cli_formats_healthy_checklist(monkeypatch):
+    from click.testing import CliRunner
+
+    from paperlab.cli.init_cmd import init_project
+    from paperlab.cli.main import cli
+
+    project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    project_root.mkdir(parents=True, exist_ok=True)
+    _write_project_files(project_root)
+
+    try:
+        init_project(project_root)
+        monkeypatch.setattr(
+            "paperlab.cli.doctor_cmd._dependency_status",
+            lambda: {"openai": True, "requests": True, "fitz": True, "deepxiv_sdk": True},
+        )
+
+        runner = CliRunner()
+        result = runner.invoke(cli, ["doctor", str(project_root)])
+
+        assert result.exit_code == 0
+        assert "[OK]" in result.stdout
+        assert "PyMuPDF" in result.stdout
+        assert "deepxiv-sdk" in result.stdout
+        assert "[SKIP]" in result.stdout
+        assert "LLM connectivity" in result.stdout
+        assert "fitz" not in result.stdout
+        assert "deepxiv_sdk" not in result.stdout
+        assert "{" not in result.stdout
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_doctor_cli_formats_failed_checks_with_fix_hints(monkeypatch):
+    from click.testing import CliRunner
+
+    from paperlab.cli.main import cli
+
+    project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    project_root.mkdir(parents=True, exist_ok=True)
+
+    try:
+        monkeypatch.setattr(
+            "paperlab.cli.doctor_cmd._dependency_status",
+            lambda: {"openai": True, "requests": True, "fitz": False, "deepxiv_sdk": False},
+        )
+
+        runner = CliRunner()
+        result = runner.invoke(cli, ["doctor", str(project_root)])
+
+        assert result.exit_code == 0
+        assert "[FAIL]" in result.stdout
+        assert "paperweave init" in result.stdout
+        assert "Package: PyMuPDF" in result.stdout
+        assert "pip install PyMuPDF" in result.stdout
+        assert "Package: deepxiv-sdk" in result.stdout
+        assert "pip install deepxiv-sdk" in result.stdout
+        assert "fitz" not in result.stdout
+        assert "{" not in result.stdout
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
 def test_doctor_rejects_symlinked_standard_prompt(tmp_path, monkeypatch):
     from paperlab.cli.doctor_cmd import run_doctor
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from paperlab.cli.display import echo_stage, echo_stderr
 from paperlab.cli.export_cmd import export_qa_cmd, export_summary_cmd
 from paperlab.cli.ingest_cmd import ingest_path
 from paperlab.cli.parse_cmd import ParseResult, parse_path
@@ -32,7 +33,15 @@ def run_path(
     concurrency: int = 1,
     force_pubmed_arxiv: bool = False,
 ) -> RunResult:
+    echo_stage(1, 6, "Ingest")
     ingest_result = ingest_path(project_root, target, recursive=recursive)
+    echo_stderr(
+        f"  Discovered {ingest_result.discovered} file(s) "
+        f"({ingest_result.registered} registered, {ingest_result.updated} updated, "
+        f"{ingest_result.skipped_duplicates} duplicate(s))."
+    )
+
+    echo_stage(2, 6, "Parse")
     parse_result = parse_path(
         project_root,
         changed=not all_,
@@ -42,6 +51,8 @@ def run_path(
         concurrency=concurrency,
         force_pubmed_arxiv=force_pubmed_arxiv,
     )
+
+    echo_stage(3, 6, "Summarize")
     summarized = summarize_path(
         project_root,
         changed=not all_,
@@ -50,6 +61,8 @@ def run_path(
         fail_fast=fail_fast,
         concurrency=concurrency,
     )
+
+    echo_stage(4, 6, "QA")
     qa_completed = qa_path(
         project_root,
         changed=not all_,
@@ -58,7 +71,11 @@ def run_path(
         fail_fast=fail_fast,
         concurrency=concurrency,
     )
+
+    echo_stage(5, 6, "Export summaries")
     summary_exports = export_summary_cmd(project_root)
+
+    echo_stage(6, 6, "Export QA")
     qa_exports = export_qa_cmd(project_root)
 
     return RunResult(
