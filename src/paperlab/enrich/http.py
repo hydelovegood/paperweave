@@ -26,6 +26,8 @@ def _parse_retry_after(response: requests.Response) -> float | None:
         return None
     raw = headers.get("Retry-After")
     if raw is None:
+        raw = headers.get("retry-after")
+    if raw is None:
         return None
     try:
         delay = float(str(raw).strip())

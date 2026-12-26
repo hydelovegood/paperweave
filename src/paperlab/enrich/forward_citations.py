@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -16,7 +17,9 @@ from paperlab.enrich import unpaywall_client as unpaywall
 from paperlab.enrich.identifiers import normalize_doi
 from paperlab.storage.db import db_connection
 from paperlab.storage.status import compute_citations_input_hash
-from paperlab.storage.task_runs import record_task_run
+from paperlab.storage.task_runs import is_task_completed, record_task_run
+
+DEFAULT_UNPAYWALL_WORKERS = 4
 
 
 def track_forward_citations(
@@ -25,6 +28,8 @@ def track_forward_citations(
     year_start: int | None = None,
     year_end: int | None = None,
     max_results: int | None = None,
+    force: bool = False,
+    unpaywall_workers: int = DEFAULT_UNPAYWALL_WORKERS,
 ) -> list[int]:
     root = Path(project_root).expanduser().resolve()
     settings = load_settings(root, require_prompts=False)
@@ -48,6 +53,9 @@ def track_forward_citations(
         y_end,
         max_r,
     )
+    if not force and is_task_completed(db_path, "citations", str(paper_id), input_hash):
+        return _get_existing_citing_paper_ids(db_path, paper_id)
+
     started_at = datetime.now(timezone.utc).isoformat()
 
     try:
@@ -55,6 +63,17 @@ def track_forward_citations(
         resolved = _resolve(paper, email, s2_key, ncbi_key)
         if resolved:
             _update_paper_ids(db_path, paper_id, resolved)
+            updated_paper = _get_paper(db_path, paper_id)
+            input_hash = compute_citations_input_hash(
+                updated_paper.get("title"),
+                updated_paper.get("doi"),
+                updated_paper.get("arxiv_id"),
+                updated_paper.get("openalex_id"),
+                updated_paper.get("s2_paper_id"),
+                y_start,
+                y_end,
+                max_r,
+            )
 
         # Fetch forward citations
         citations = _fetch_citations(
@@ -62,14 +81,44 @@ def track_forward_citations(
             y_start, y_end, max_r, email, s2_key, ncbi_key,
         )
 
-        # Persist citing papers, edges, links
+        # Persist citing paper stubs and citation edges first (short SQLite writes)
         citing_ids: list[int] = []
+        citing_records: list[tuple[int, dict]] = []
         for citing in citations:
             source = citing.pop("_source", "unknown")
             citing_id = _upsert_paper_stub(db_path, citing)
             _create_citation_edge(db_path, citing_id, paper_id, source)
-            _create_external_link(db_path, citing_id, citing, settings)
             citing_ids.append(citing_id)
+            citing_records.append((citing_id, citing))
+
+        # Check existing external_links and deduplicate remaining DOIs for Unpaywall
+        existing_link_paper_ids = _get_papers_with_external_links(db_path, citing_ids)
+        dois_to_check: list[str] = []
+        seen_dois: set[str] = set()
+        if settings.citations.download_oa_only and settings.secrets.unpaywall_email:
+            for citing_id, citing in citing_records:
+                if citing_id in existing_link_paper_ids or citing.get("is_oa", False):
+                    continue
+                doi = _normalize_doi(citing.get("doi"))
+                if doi:
+                    doi_key = doi.lower()
+                    if doi_key not in seen_dois:
+                        seen_dois.add(doi_key)
+                        dois_to_check.append(doi)
+
+        unpaywall_results = _fetch_unpaywall_batch(
+            dois_to_check,
+            settings.secrets.unpaywall_email,
+            max_workers=unpaywall_workers,
+        )
+
+        # Persist external links without holding transactions across network calls
+        linked_paper_ids = set(existing_link_paper_ids)
+        for citing_id, citing in citing_records:
+            if citing_id in linked_paper_ids:
+                continue
+            _create_external_link(db_path, citing_id, citing, settings, unpaywall_results=unpaywall_results)
+            linked_paper_ids.add(citing_id)
 
         # Update statuses
         ended_at = datetime.now(timezone.utc).isoformat()
@@ -134,10 +183,69 @@ def _get_paper(db_path: Path, paper_id: int) -> dict:
     }
 
 
+def _get_existing_citing_paper_ids(db_path: Path, paper_id: int) -> list[int]:
+    with db_connection(db_path) as conn:
+        rows = conn.execute(
+            "SELECT citing_paper_id FROM citation_edges WHERE cited_paper_id = ? ORDER BY id",
+            (paper_id,),
+        ).fetchall()
+    return [row[0] for row in rows]
+
+
+def _get_papers_with_external_links(db_path: Path, paper_ids: list[int]) -> set[int]:
+    unique_ids = list(dict.fromkeys(paper_ids))
+    if not unique_ids:
+        return set()
+    found: set[int] = set()
+    chunk_size = 500
+    with db_connection(db_path) as conn:
+        for i in range(0, len(unique_ids), chunk_size):
+            chunk = unique_ids[i : i + chunk_size]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = conn.execute(
+                f"SELECT DISTINCT paper_id FROM external_links WHERE paper_id IN ({placeholders})",
+                chunk,
+            ).fetchall()
+            found.update(row[0] for row in rows)
+    return found
+
+
+def _fetch_unpaywall_batch(
+    dois: list[str],
+    email: str,
+    max_workers: int = DEFAULT_UNPAYWALL_WORKERS,
+) -> dict[str, dict | None]:
+    if not dois or not email:
+        return {}
+    worker_count = max(1, min(max_workers, len(dois)))
+
+    def _lookup(doi: str) -> tuple[str, dict | None]:
+        try:
+            return doi.lower(), unpaywall.check_oa(doi, email)
+        except requests.RequestException:
+            return doi.lower(), None
+
+    if worker_count == 1:
+        return dict(_lookup(doi) for doi in dois)
+
+    with ThreadPoolExecutor(max_workers=worker_count) as pool:
+        return dict(pool.map(_lookup, dois))
+
+
+def _has_resolved_id(paper: dict, result: dict, id_field: str) -> bool:
+    if result.get(id_field):
+        return True
+    if id_field == "s2_id":
+        return bool(paper.get("s2_paper_id") or paper.get("s2_id"))
+    return bool(paper.get(id_field))
+
+
 def _resolve(paper: dict, email: str, s2_key: str, ncbi_key: str = "") -> dict | None:
+    if paper.get("pmid") or paper.get("openalex_id") or paper.get("s2_paper_id") or paper.get("s2_id"):
+        return None
     result: dict = {}
     for step in _RESOLVE_STEPS:
-        if not step["has_input"](paper) or result.get(step["id_field"]):
+        if not step["has_input"](paper) or _has_resolved_id(paper, result, step["id_field"]):
             continue
         resolved = _safe_resolve(lambda fn=step["fn"]: fn(paper, email, s2_key, ncbi_key))
         if resolved:
@@ -362,13 +470,22 @@ def _create_citation_edge(db_path: Path, citing_id: int, cited_id: int, source: 
         conn.commit()
 
 
-def _create_external_link(db_path: Path, paper_id: int, citing: dict, settings) -> None:
+def _create_external_link(
+    db_path: Path,
+    paper_id: int,
+    citing: dict,
+    settings,
+    unpaywall_results: dict[str, dict | None] | None = None,
+) -> None:
     is_oa = citing.get("is_oa", False)
     oa_url = citing.get("oa_url")
     doi = _normalize_doi(citing.get("doi"))
 
     if settings.citations.download_oa_only and not is_oa and doi and settings.secrets.unpaywall_email:
-        ua_result = unpaywall.check_oa(doi, settings.secrets.unpaywall_email)
+        if unpaywall_results is not None:
+            ua_result = unpaywall_results.get(doi.lower())
+        else:
+            ua_result = unpaywall.check_oa(doi, settings.secrets.unpaywall_email)
         if ua_result and ua_result["is_oa"]:
             is_oa = True
             oa_url = oa_url or ua_result["oa_url"]

@@ -147,3 +147,25 @@ def test_get_json_applies_bounded_jitter_to_exponential_backoff(monkeypatch):
     assert response.status_code == 200
     # attempt 0: 0.5 + 0.25 = 0.75; attempt 1: 1.0 + 0.25 = 1.25
     assert sleeps == [0.75, 1.25]
+
+
+def test_get_json_jittered_backoff_on_invalid_retry_after(monkeypatch):
+    sleeps: list[float] = []
+    responses = [
+        _FakeResponse(429, headers={"Retry-After": "not-a-number"}),
+        _FakeResponse(503, headers={"Retry-After": "-2"}),
+        _FakeResponse(200),
+    ]
+
+    monkeypatch.setattr("paperlab.enrich.http.time.sleep", sleeps.append)
+    monkeypatch.setattr("paperlab.enrich.http.random.uniform", lambda lo, hi: hi)
+    monkeypatch.setattr(
+        "paperlab.enrich.http.requests.Session.get",
+        lambda *args, **kwargs: responses.pop(0),
+    )
+
+    response = get_json("https://example.com", retries=3, backoff_base=0.5)
+
+    assert response.status_code == 200
+    # attempt 0: base=0.5, jitter=0.5 -> 1.0; attempt 1: base=1.0, jitter=0.5 -> 1.5
+    assert sleeps == [1.0, 1.5]
