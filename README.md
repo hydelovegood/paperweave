@@ -73,7 +73,18 @@ paperweave parse C:\research\paperweave --all
 paperweave summarize C:\research\paperweave --changed
 paperweave qa C:\research\paperweave --changed
 
-# 换了 prompt 想强制重跑某几篇（也可加 --fail-fast 在首个报错处停止）
+# 查看文库进度与失败摘要
+paperweave status C:\research\paperweave
+
+# 查找论文 ID（支持按关键词、阶段和状态过滤，也支持 --json）
+paperweave list C:\research\paperweave
+paperweave list C:\research\paperweave --query "agent"
+paperweave list C:\research\paperweave --stage summary --status failed
+
+# 查看单篇论文详情和最近报错原因
+paperweave show C:\research\paperweave 9
+
+# 换了 prompt 想强制重跑某几篇（先用 list 查 ID；也可加 --fail-fast 在首个报错处停止）
 paperweave summarize C:\research\paperweave --paper-ids 1,2,3 --force
 
 # 追踪 forward citations

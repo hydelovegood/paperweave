@@ -10,6 +10,7 @@ from pathlib import Path
 from paperlab.config import PaperLabSettings, load_settings
 from paperlab.parsing.pipeline import parse_and_persist
 from paperlab.storage.db import db_connection
+from paperlab.storage.task_runs import format_task_error, record_task_run
 
 log = logging.getLogger(__name__)
 
@@ -208,6 +209,7 @@ def _parse_one_paper(
     fail_fast: bool,
     force_pubmed_arxiv: bool,
 ) -> bool:
+    started_at = datetime.now(timezone.utc).isoformat()
     try:
         input_path = paper_input.primary_file_path if paper_input is not None else None
         if input_path is None:
@@ -221,6 +223,7 @@ def _parse_one_paper(
                 settings=settings,
                 initial_metadata=paper_input.initial_metadata if paper_input is not None else None,
                 force_pubmed_arxiv=force_pubmed_arxiv,
+                started_at=started_at,
             )
         else:
             parse_and_persist(
@@ -229,10 +232,27 @@ def _parse_one_paper(
                 input_path,
                 deepxiv_token=settings.secrets.deepxiv_token,
             )
+            ended_at = datetime.now(timezone.utc).isoformat()
+            record_task_run(
+                db_path,
+                "parse",
+                "paper",
+                str(paper_id),
+                None,
+                "done",
+                None,
+                started_at,
+                ended_at,
+            )
         log.info("Parsed paper %d", paper_id)
         return True
     except Exception as exc:
-        _mark_parse_failed(db_path, paper_id)
+        _mark_parse_failed(
+            db_path,
+            paper_id,
+            started_at=started_at,
+            error_message=format_task_error(exc),
+        )
         log.warning("Failed to parse paper %d: %s", paper_id, exc)
         if fail_fast:
             raise
@@ -352,11 +372,35 @@ def select_papers_for_parse(db_path: Path | str) -> list[int]:
     return [row[0] for row in rows]
 
 
-def _mark_parse_failed(db_path: Path, paper_id: int) -> None:
+def _mark_parse_failed(
+    db_path: Path,
+    paper_id: int,
+    *,
+    started_at: str | None = None,
+    error_message: str | None = None,
+) -> None:
     now = datetime.now(timezone.utc).isoformat()
     with db_connection(db_path) as conn:
         conn.execute(
             "UPDATE papers SET parse_status = 'failed', updated_at = ? WHERE id = ?",
             (now, paper_id),
+        )
+        conn.execute(
+            """
+            INSERT INTO task_runs (task_name, target_type, target_id, model_name, status, input_hash, started_at, ended_at, log_path, error_message)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "parse",
+                "paper",
+                str(paper_id),
+                None,
+                "failed",
+                None,
+                started_at or now,
+                now,
+                None,
+                error_message,
+            ),
         )
         conn.commit()

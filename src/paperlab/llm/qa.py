@@ -9,7 +9,7 @@ from paperlab.llm.client import call_llm, extract_json_array
 from paperlab.llm.task_common import infer_prompt_version, write_llm_log
 from paperlab.storage.db import db_connection
 from paperlab.storage.status import compute_qa_input_hash
-from paperlab.storage.task_runs import is_task_completed, record_task_run
+from paperlab.storage.task_runs import format_task_error, is_task_completed, record_task_run
 
 QA_TYPES = ("reviewer", "interview", "author_defense")
 BIOMED_QA_TYPES = ("methodological", "clinical", "interview")
@@ -116,7 +116,7 @@ def generate_qa(project_root: Path | str, paper_id: int) -> list[dict]:
         )
 
         return qa_items
-    except Exception:
+    except Exception as exc:
         ended_at = datetime.now(timezone.utc).isoformat()
         with db_connection(db_path) as conn:
             conn.execute(
@@ -127,6 +127,7 @@ def generate_qa(project_root: Path | str, paper_id: int) -> list[dict]:
         record_task_run(
             db_path, "qa", "paper", str(paper_id), settings.llm.qa_model, "failed",
             input_hash, started_at, ended_at, log_path,
+            error_message=format_task_error(exc),
         )
         raise
 

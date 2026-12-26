@@ -140,7 +140,9 @@ def parse_and_persist(
     settings: PaperLabSettings | None = None,
     initial_metadata: dict | None = None,
     force_pubmed_arxiv: bool = False,
+    started_at: str | None = None,
 ) -> CanonicalPaper:
+    run_started_at = started_at or datetime.now(timezone.utc).isoformat()
     root = Path(project_root).expanduser().resolve()
     resolved_settings = settings if settings is not None else load_settings(root, require_prompts=False)
     db_path = (root / resolved_settings.database.path).resolve()
@@ -239,6 +241,24 @@ def parse_and_persist(
                 canonical.publication_type,
                 now,
                 paper_id,
+            ),
+        )
+        connection.execute(
+            """
+            INSERT INTO task_runs (task_name, target_type, target_id, model_name, status, input_hash, started_at, ended_at, log_path, error_message)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "parse",
+                "paper",
+                str(paper_id),
+                None,
+                "done",
+                None,
+                run_started_at,
+                now,
+                None,
+                None,
             ),
         )
         connection.commit()

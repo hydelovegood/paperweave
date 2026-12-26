@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import sys
 
@@ -11,6 +12,7 @@ from paperlab.cli import (
     export_cmd,
     ingest_cmd,
     init_cmd,
+    inspect_cmd,
     parse_cmd,
     qa_cmd,
     run_cmd,
@@ -268,6 +270,74 @@ def export_summary(project_root):
 def export_qa(project_root):
     """Export Q&A"""
     export_cmd.export_qa_cmd(project_root)
+
+
+@cli.command("list")
+@click.argument("project_root")
+@click.option(
+    "--status",
+    "status_filter",
+    type=click.Choice(inspect_cmd.STATUS_NAMES, case_sensitive=False),
+    default=None,
+    help="Filter by stage status",
+)
+@click.option(
+    "--stage",
+    type=click.Choice((*inspect_cmd.STAGE_NAMES, *inspect_cmd.STAGE_ALIASES), case_sensitive=False),
+    default=None,
+    help="Filter by pipeline stage",
+)
+@click.option("--query", "-q", default=None, help="Substring search across title and filename")
+@click.option("--json", "as_json", is_flag=True, help="Output JSON")
+def list_papers_cmd(project_root, status_filter, stage, query, as_json):
+    """List registered papers with IDs and stage statuses"""
+    try:
+        papers = inspect_cmd.list_papers(
+            project_root,
+            status=status_filter,
+            stage=stage,
+            query=query,
+        )
+    except inspect_cmd.InspectError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    if as_json:
+        click.echo(json.dumps(papers, ensure_ascii=False, indent=2))
+    else:
+        click.echo(inspect_cmd.format_papers_table(papers))
+
+
+@cli.command("show")
+@click.argument("project_root")
+@click.argument("paper_id", type=int)
+@click.option("--json", "as_json", is_flag=True, help="Output JSON")
+def show_paper_cmd(project_root, paper_id, as_json):
+    """Show detailed metadata, stage statuses, and recent task runs for a paper"""
+    try:
+        detail = inspect_cmd.show_paper(project_root, paper_id)
+    except inspect_cmd.InspectError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    if as_json:
+        click.echo(json.dumps(detail, ensure_ascii=False, indent=2))
+    else:
+        click.echo(inspect_cmd.format_paper_detail(detail))
+
+
+@cli.command("status")
+@click.argument("project_root")
+@click.option("--json", "as_json", is_flag=True, help="Output JSON")
+def status_cmd(project_root, as_json):
+    """Show library pipeline status counts and failed papers"""
+    try:
+        report = inspect_cmd.get_library_status(project_root)
+    except inspect_cmd.InspectError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    if as_json:
+        click.echo(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        click.echo(inspect_cmd.format_library_status(report))
 
 
 @cli.command()

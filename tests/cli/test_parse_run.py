@@ -784,3 +784,38 @@ def test_cli_summarize_and_qa_fail_fast_propagate_first_worker_exception(monkeyp
         assert len(qa_calls) == 1
     finally:
         shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_parse_path_records_failed_task_run_with_error_message(monkeypatch) -> None:
+    project_root = _build_project_root()
+    imports = project_root / "imports"
+    imports.mkdir(parents=True)
+    (imports / "broken.pdf").write_bytes(b"broken")
+
+    try:
+        from paperlab.cli.ingest_cmd import ingest_path
+        from paperlab.cli.init_cmd import init_project
+        from paperlab.cli.parse_cmd import parse_path
+
+        db_path = init_project(project_root)
+        ingest_path(project_root, imports)
+
+        def fail_parse(*args, **kwargs):
+            raise ValueError("corrupted PDF stream")
+
+        monkeypatch.setattr("paperlab.cli.parse_cmd.parse_and_persist", fail_parse)
+
+        result = parse_path(project_root)
+
+        assert result.failed == [1]
+        with sqlite3.connect(db_path) as conn:
+            row = conn.execute(
+                "SELECT task_name, status, error_message FROM task_runs WHERE target_id = '1' ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+
+        assert row is not None
+        assert row[0] == "parse"
+        assert row[1] == "failed"
+        assert "corrupted PDF stream" in row[2]
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
