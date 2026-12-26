@@ -5,8 +5,9 @@ from pathlib import Path
 
 from paperlab.cli.export_cmd import export_qa_cmd, export_summary_cmd
 from paperlab.cli.ingest_cmd import ingest_path
-from paperlab.cli.parse_cmd import ParseResult, parse_path
+from paperlab.cli.parse_cmd import parse_path
 from paperlab.cli.qa_cmd import qa_path
+from paperlab.cli.results import BatchResult
 from paperlab.cli.summarize_cmd import summarize_path
 from paperlab.ingest.registry import IngestResult
 
@@ -14,9 +15,9 @@ from paperlab.ingest.registry import IngestResult
 @dataclass(frozen=True, slots=True)
 class RunResult:
     ingest: IngestResult
-    parse: ParseResult
-    summarized: list[int]
-    qa: list[int]
+    parse: BatchResult
+    summarized: BatchResult
+    qa: BatchResult
     summary_exports: int
     qa_exports: int
 

@@ -238,8 +238,11 @@ def test_run_path_ingests_parses_summarizes_qa_and_exports(monkeypatch) -> None:
 
         assert result.ingest.registered == 1
         assert result.parse.completed == [1]
-        assert result.summarized == [1]
-        assert result.qa == [1]
+        assert result.parse.failed == []
+        assert result.summarized.completed == [1]
+        assert result.summarized.failed == []
+        assert result.qa.completed == [1]
+        assert result.qa.failed == []
         assert result.summary_exports == 1
         assert result.qa_exports == 1
         assert (project_root / "data" / "exports" / "summary.md").exists()
@@ -315,8 +318,11 @@ def test_run_path_force_reprocesses_done_papers(monkeypatch) -> None:
 
         assert parse_calls == 1
         assert result.parse.completed == [1]
-        assert result.summarized == [1]
-        assert result.qa == [1]
+        assert result.parse.failed == []
+        assert result.summarized.completed == [1]
+        assert result.summarized.failed == []
+        assert result.qa.completed == [1]
+        assert result.qa.failed == []
     finally:
         shutil.rmtree(project_root, ignore_errors=True)
 
@@ -364,11 +370,11 @@ def test_run_path_forwards_concurrency_to_parse_path(monkeypatch) -> None:
 
     def fake_summarize_path(*args, **kwargs):
         captured["summarize"] = kwargs["concurrency"]
-        return []
+        return ParseResult(completed=[], failed=[])
 
     def fake_qa_path(*args, **kwargs):
         captured["qa"] = kwargs["concurrency"]
-        return []
+        return ParseResult(completed=[], failed=[])
 
     monkeypatch.setattr("paperlab.cli.run_cmd.parse_path", fake_parse_path)
     monkeypatch.setattr("paperlab.cli.run_cmd.summarize_path", fake_summarize_path)
@@ -683,31 +689,198 @@ def test_run_path_force_without_all_only_reprocesses_changed_or_stale(monkeypatc
 
         assert parsed_ids == [stale_id]
         assert result.parse.completed == [stale_id]
-        assert result.summarized == [stale_id]
-        assert result.qa == [stale_id]
+        assert result.parse.failed == []
+        assert result.summarized.completed == [stale_id]
+        assert result.summarized.failed == []
+        assert result.qa.completed == [stale_id]
+        assert result.qa.failed == []
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_cli_batch_commands_exit_1_and_log_failure_counts(monkeypatch, caplog) -> None:
+    from paperlab.cli.results import BatchResult, CitationBatchResult
+    from paperlab.cli.run_cmd import RunResult
+    from paperlab.ingest.registry import IngestResult
+
+    runner = CliRunner()
+    caplog.set_level("INFO")
+
+    monkeypatch.setattr(
+        "paperlab.cli.parse_cmd.parse_path",
+        lambda *a, **kw: BatchResult(completed=[1], failed=[2]),
+    )
+    parse_res = runner.invoke(cli, ["parse", "/tmp/fake-root"])
+    assert parse_res.exit_code == 1
+    assert "Parse failed for 1 paper(s)." in parse_res.output
+    assert "- failed: 1" in caplog.text
+
+    caplog.clear()
+    monkeypatch.setattr(
+        "paperlab.cli.summarize_cmd.summarize_path",
+        lambda *a, **kw: BatchResult(completed=[1], failed=[2, 3]),
+    )
+    sum_res = runner.invoke(cli, ["summarize", "/tmp/fake-root"])
+    assert sum_res.exit_code == 1
+    assert "Summary failed for 2 paper(s)." in sum_res.output
+    assert "- summary_failed: 2" in caplog.text
+
+    caplog.clear()
+    monkeypatch.setattr(
+        "paperlab.cli.qa_cmd.qa_path",
+        lambda *a, **kw: BatchResult(completed=[], failed=[4]),
+    )
+    qa_res = runner.invoke(cli, ["qa", "/tmp/fake-root"])
+    assert qa_res.exit_code == 1
+    assert "QA failed for 1 paper(s)." in qa_res.output
+    assert "- qa_failed: 1" in caplog.text
+
+    caplog.clear()
+    monkeypatch.setattr(
+        "paperlab.cli.citations_cmd.citations_forward_cmd",
+        lambda *a, **kw: CitationBatchResult(completed=[1], failed=[2], citing_ids=[10]),
+    )
+    cit_res = runner.invoke(cli, ["citations", "forward", "/tmp/fake-root"])
+    assert cit_res.exit_code == 1
+    assert "Citation tracking failed for 1 paper(s)." in cit_res.output
+    assert "- citations_failed: 1" in caplog.text
+
+    caplog.clear()
+    monkeypatch.setattr(
+        "paperlab.cli.run_cmd.run_path",
+        lambda *a, **kw: RunResult(
+            ingest=IngestResult(discovered=2, registered=2, skipped_duplicates=0, updated=0),
+            parse=BatchResult(completed=[1, 2], failed=[]),
+            summarized=BatchResult(completed=[1], failed=[2]),
+            qa=BatchResult(completed=[], failed=[1, 2]),
+            summary_exports=1,
+            qa_exports=0,
+        ),
+    )
+    run_res = runner.invoke(cli, ["run", "/tmp/fake-root", "/tmp/fake-target"])
+    assert run_res.exit_code == 1
+    assert "- summary_failed: 1" in caplog.text
+    assert "- qa_failed: 2" in caplog.text
+    assert "summary_failed=1" in run_res.output
+    assert "qa_failed=2" in run_res.output
+
+
+def test_summarize_and_qa_path_track_failed_ids_concurrent(monkeypatch) -> None:
+    project_root = _build_project_root()
+    try:
+        from paperlab.cli.init_cmd import init_project
+        from paperlab.cli.qa_cmd import qa_path
+        from paperlab.cli.summarize_cmd import summarize_path
+
+        db_path = init_project(project_root)
+        now = "2026-04-28T00:00:00+00:00"
+        with sqlite3.connect(db_path) as conn:
+            for pid in (1, 2):
+                conn.execute(
+                    "INSERT INTO papers (id, paper_uid, canonical_title, parse_status, created_at, updated_at) "
+                    "VALUES (?, ?, ?, 'done', ?, ?)",
+                    (pid, f"uid-{pid}", f"Paper {pid}", now, now),
+                )
+            conn.commit()
+
+        def fake_summarize(root, pid):
+            if pid == 2:
+                raise ValueError("bad json")
+
+        def fake_qa(root, pid):
+            if pid == 1:
+                raise ValueError("bad qa json")
+
+        monkeypatch.setattr("paperlab.cli.summarize_cmd.summarize_paper", fake_summarize)
+        monkeypatch.setattr("paperlab.cli.qa_cmd.generate_qa", fake_qa)
+
+        sum_result = summarize_path(project_root, paper_ids=[1, 2], concurrency=2)
+        assert sum_result.completed == [1]
+        assert sum_result.failed == [2]
+
+        qa_result = qa_path(project_root, paper_ids=[1, 2], concurrency=2)
+        assert qa_result.completed == [2]
+        assert qa_result.failed == [1]
     finally:
         shutil.rmtree(project_root, ignore_errors=True)
 
 
 @pytest.mark.parametrize(
-    ("command_prefix", "target_attr", "return_value"),
+    "args",
     [
-        (["parse"], "paperlab.cli.parse_cmd.parse_path", None),
-        (["summarize"], "paperlab.cli.summarize_cmd.summarize_path", []),
-        (["qa"], "paperlab.cli.qa_cmd.qa_path", []),
-        (["citations", "forward"], "paperlab.cli.citations_cmd.citations_forward_cmd", []),
+        ["parse", "{root}"],
+        ["summarize", "{root}"],
+        ["qa", "{root}"],
+        ["citations", "forward", "{root}"],
+        ["export", "summary", "{root}"],
+        ["export", "qa", "{root}"],
+        ["ingest", "{root}", "{root}"],
+    ],
+)
+def test_cli_uninitialized_directory_exits_1_with_init_hint_and_no_db_file(args: list[str]) -> None:
+    project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    project_root.mkdir(parents=True, exist_ok=True)
+    runner = CliRunner()
+
+    try:
+        resolved_args = [a.format(root=str(project_root)) for a in args]
+        result = runner.invoke(cli, resolved_args)
+
+        assert result.exit_code == 1
+        assert f"paperweave init {project_root}" in result.output
+        assert "Traceback" not in result.output
+        assert not (project_root / "db" / "papers.db").exists()
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_cli_missing_db_or_invalid_yaml_or_missing_prompt_shows_init_hint() -> None:
+    project_root = _build_project_root()
+    runner = CliRunner()
+
+    try:
+        # Config and prompts exist, but database has not been initialized yet
+        res_no_db = runner.invoke(cli, ["parse", str(project_root)])
+        assert res_no_db.exit_code == 1
+        assert f"paperweave init {project_root}" in res_no_db.output
+        assert not (project_root / "db" / "papers.db").exists()
+
+        # Missing required prompt for summarize
+        (project_root / "configs" / "prompts" / "summary_system_v1.txt").unlink()
+        res_no_prompt = runner.invoke(cli, ["summarize", str(project_root)])
+        assert res_no_prompt.exit_code == 1
+        assert f"paperweave init {project_root}" in res_no_prompt.output
+
+        # Invalid YAML config
+        (project_root / "configs" / "app.yaml").write_text("database: [unclosed", encoding="utf-8")
+        res_bad_yaml = runner.invoke(cli, ["export", "summary", str(project_root)])
+        assert res_bad_yaml.exit_code == 1
+        assert f"paperweave init {project_root}" in res_bad_yaml.output
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
+@pytest.mark.parametrize(
+    ("command_prefix", "target_attr", "result_kind"),
+    [
+        (["parse"], "paperlab.cli.parse_cmd.parse_path", "batch"),
+        (["summarize"], "paperlab.cli.summarize_cmd.summarize_path", "batch"),
+        (["qa"], "paperlab.cli.qa_cmd.qa_path", "batch"),
+        (["citations", "forward"], "paperlab.cli.citations_cmd.citations_forward_cmd", "citations"),
     ],
 )
 def test_cli_paper_ids_accepts_comma_separated_and_repeated(
-    monkeypatch, command_prefix, target_attr, return_value
+    monkeypatch, command_prefix, target_attr, result_kind
 ) -> None:
-    from paperlab.cli.parse_cmd import ParseResult
+    from paperlab.cli.results import BatchResult, CitationBatchResult
 
     captured: list[list[int] | None] = []
 
     def fake_handler(*args, **kwargs):
         captured.append(kwargs.get("paper_ids"))
-        return ParseResult() if return_value is None else return_value
+        if result_kind == "citations":
+            return CitationBatchResult()
+        return BatchResult()
 
     monkeypatch.setattr(target_attr, fake_handler)
     runner = CliRunner()

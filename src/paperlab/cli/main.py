@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import logging
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 import click
 
@@ -16,6 +18,8 @@ from paperlab.cli import (
     run_cmd,
     summarize_cmd,
 )
+from paperlab.config import ProjectConfigError
+from paperlab.storage.db import DatabaseNotInitializedError
 
 log = logging.getLogger(__name__)
 
@@ -24,6 +28,16 @@ logging.basicConfig(
     format="%(message)s",
     stream=sys.stdout,
 )
+
+
+@contextmanager
+def _cli_project_guard(project_root: str) -> Iterator[None]:
+    try:
+        yield
+    except (ProjectConfigError, DatabaseNotInitializedError) as exc:
+        raise click.ClickException(
+            f"{exc}\nHint: Run `paperweave init {project_root}` first."
+        ) from exc
 
 
 def _parse_paper_ids(
@@ -73,7 +87,8 @@ def init(root):
 @click.option("--recursive", is_flag=True, help="Recursively scan folders")
 def ingest(project_root, target, recursive):
     """Ingest PDFs"""
-    result = ingest_cmd.ingest_path(project_root, target, recursive=recursive)
+    with _cli_project_guard(project_root):
+        result = ingest_cmd.ingest_path(project_root, target, recursive=recursive)
     log.info("Ingest complete")
     log.info("- discovered: %s", result.discovered)
     log.info("- registered: %s", result.registered)
@@ -108,19 +123,22 @@ def ingest(project_root, target, recursive):
 def parse(project_root, paper_ids, changed, all_, force, fail_fast, concurrency, pubmed_arxiv):
     """Parse registered PDFs"""
     ids = list(paper_ids) if paper_ids else None
-    result = parse_cmd.parse_path(
-        project_root,
-        paper_ids=ids,
-        changed=changed or not all_,
-        all_=all_,
-        force=force,
-        fail_fast=fail_fast,
-        concurrency=concurrency,
-        force_pubmed_arxiv=pubmed_arxiv,
-    )
+    with _cli_project_guard(project_root):
+        result = parse_cmd.parse_path(
+            project_root,
+            paper_ids=ids,
+            changed=changed or not all_,
+            all_=all_,
+            force=force,
+            fail_fast=fail_fast,
+            concurrency=concurrency,
+            force_pubmed_arxiv=pubmed_arxiv,
+        )
     log.info("Parse complete")
     log.info("- parsed: %s", len(result.completed))
     log.info("- failed: %s", len(result.failed))
+    if result.failed:
+        raise click.ClickException(f"Parse failed for {len(result.failed)} paper(s).")
 
 
 @cli.command()
@@ -144,26 +162,36 @@ def parse(project_root, paper_ids, changed, all_, force, fail_fast, concurrency,
 )
 def run(project_root, target, recursive, all_, force, fail_fast, concurrency, pubmed_arxiv):
     """Run ingest, parse, summary, QA, and exports"""
-    result = run_cmd.run_path(
-        project_root,
-        target,
-        recursive=recursive,
-        all_=all_,
-        force=force,
-        fail_fast=fail_fast,
-        concurrency=concurrency,
-        force_pubmed_arxiv=pubmed_arxiv,
-    )
+    with _cli_project_guard(project_root):
+        result = run_cmd.run_path(
+            project_root,
+            target,
+            recursive=recursive,
+            all_=all_,
+            force=force,
+            fail_fast=fail_fast,
+            concurrency=concurrency,
+            force_pubmed_arxiv=pubmed_arxiv,
+        )
     log.info("Run complete")
     log.info("- discovered: %s", result.ingest.discovered)
     log.info("- registered: %s", result.ingest.registered)
     log.info("- updated: %s", result.ingest.updated)
     log.info("- parsed: %s", len(result.parse.completed))
     log.info("- parse_failed: %s", len(result.parse.failed))
-    log.info("- summarized: %s", len(result.summarized))
-    log.info("- qa: %s", len(result.qa))
+    log.info("- summarized: %s", len(result.summarized.completed))
+    log.info("- summary_failed: %s", len(result.summarized.failed))
+    log.info("- qa: %s", len(result.qa.completed))
+    log.info("- qa_failed: %s", len(result.qa.failed))
     log.info("- summary_exports: %s", result.summary_exports)
     log.info("- qa_exports: %s", result.qa_exports)
+    if result.parse.failed or result.summarized.failed or result.qa.failed:
+        raise click.ClickException(
+            "Run completed with failures "
+            f"(parse_failed={len(result.parse.failed)}, "
+            f"summary_failed={len(result.summarized.failed)}, "
+            f"qa_failed={len(result.qa.failed)})."
+        )
 
 
 @cli.command()
@@ -182,16 +210,21 @@ def run(project_root, target, recursive, all_, force, fail_fast, concurrency, pu
 def summarize(project_root, paper_ids, changed, all_, force, fail_fast, concurrency):
     """Generate structured summaries"""
     ids = list(paper_ids) if paper_ids else None
-    completed = summarize_cmd.summarize_path(
-        project_root,
-        paper_ids=ids,
-        changed=changed or not all_,
-        all_=all_,
-        force=force,
-        fail_fast=fail_fast,
-        concurrency=concurrency,
-    )
-    log.info("Summary complete: %d paper(s) processed", len(completed))
+    with _cli_project_guard(project_root):
+        result = summarize_cmd.summarize_path(
+            project_root,
+            paper_ids=ids,
+            changed=changed or not all_,
+            all_=all_,
+            force=force,
+            fail_fast=fail_fast,
+            concurrency=concurrency,
+        )
+    log.info("Summary complete")
+    log.info("- summarized: %s", len(result.completed))
+    log.info("- summary_failed: %s", len(result.failed))
+    if result.failed:
+        raise click.ClickException(f"Summary failed for {len(result.failed)} paper(s).")
 
 
 @cli.command()
@@ -210,16 +243,21 @@ def summarize(project_root, paper_ids, changed, all_, force, fail_fast, concurre
 def qa(project_root, paper_ids, changed, all_, force, fail_fast, concurrency):
     """Generate deep Q&A"""
     ids = list(paper_ids) if paper_ids else None
-    completed = qa_cmd.qa_path(
-        project_root,
-        paper_ids=ids,
-        changed=changed or not all_,
-        all_=all_,
-        force=force,
-        fail_fast=fail_fast,
-        concurrency=concurrency,
-    )
-    log.info("QA complete: %d paper(s) processed", len(completed))
+    with _cli_project_guard(project_root):
+        result = qa_cmd.qa_path(
+            project_root,
+            paper_ids=ids,
+            changed=changed or not all_,
+            all_=all_,
+            force=force,
+            fail_fast=fail_fast,
+            concurrency=concurrency,
+        )
+    log.info("QA complete")
+    log.info("- qa: %s", len(result.completed))
+    log.info("- qa_failed: %s", len(result.failed))
+    if result.failed:
+        raise click.ClickException(f"QA failed for {len(result.failed)} paper(s).")
 
 
 @cli.group()
@@ -241,14 +279,20 @@ def citations():
 def citations_forward(project_root, paper_ids, year_start, year_end, max_results):
     """Track forward citations"""
     ids = list(paper_ids) if paper_ids else None
-    citing = citations_cmd.citations_forward_cmd(
-        project_root,
-        paper_ids=ids,
-        year_start=year_start,
-        year_end=year_end,
-        max_results=max_results,
-    )
-    log.info("Citation tracking complete: %d citing paper(s) found", len(citing))
+    with _cli_project_guard(project_root):
+        result = citations_cmd.citations_forward_cmd(
+            project_root,
+            paper_ids=ids,
+            year_start=year_start,
+            year_end=year_end,
+            max_results=max_results,
+        )
+    log.info("Citation tracking complete")
+    log.info("- tracked: %s", len(result.completed))
+    log.info("- citations_failed: %s", len(result.failed))
+    log.info("- citing_papers: %s", len(result.citing_ids))
+    if result.failed:
+        raise click.ClickException(f"Citation tracking failed for {len(result.failed)} paper(s).")
 
 
 @cli.group("export")
@@ -260,14 +304,16 @@ def export_group():
 @click.argument("project_root")
 def export_summary(project_root):
     """Export summaries"""
-    export_cmd.export_summary_cmd(project_root)
+    with _cli_project_guard(project_root):
+        export_cmd.export_summary_cmd(project_root)
 
 
 @export_group.command("qa")
 @click.argument("project_root")
 def export_qa(project_root):
     """Export Q&A"""
-    export_cmd.export_qa_cmd(project_root)
+    with _cli_project_guard(project_root):
+        export_cmd.export_qa_cmd(project_root)
 
 
 @cli.command()
@@ -278,6 +324,8 @@ def doctor(project_root, check_llm):
     report = doctor_cmd.run_doctor(project_root, check_llm=check_llm)
     for key, value in report.items():
         log.info("%s: %s", key, value)
+    if not doctor_cmd.is_doctor_healthy(report, check_llm=check_llm):
+        raise click.ClickException("Doctor checks failed.")
 
 
 def main():

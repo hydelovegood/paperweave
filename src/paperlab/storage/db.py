@@ -14,15 +14,35 @@ _indexed_paths: set[Path] = set()
 _indexed_paths_lock = threading.Lock()
 
 
-def _ensure_indexes(conn: sqlite3.Connection) -> None:
-    # Once per process per path: upgrades databases created before the indexes
-    # existed. Skipped silently for databases that predate init (no tables yet).
+class DatabaseNotInitializedError(FileNotFoundError):
+    """Raised when opening a database that does not exist or lacks required tables."""
+
+
+def _has_papers_table(conn: sqlite3.Connection) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'papers'"
+    ).fetchone()
+    return row is not None
+
+
+def is_database_initialized(db_path: Path | str) -> bool:
+    path = Path(db_path).expanduser().resolve()
+    if not path.is_file():
+        return False
+    conn = sqlite3.connect(path)
     try:
-        for statement in INDEX_STATEMENTS:
-            conn.execute(statement)
-        conn.commit()
-    except sqlite3.OperationalError:
-        conn.rollback()
+        return _has_papers_table(conn)
+    except sqlite3.DatabaseError:
+        return False
+    finally:
+        conn.close()
+
+
+def _ensure_indexes(conn: sqlite3.Connection) -> None:
+    # Once per process per path: upgrades databases created before the indexes existed.
+    for statement in INDEX_STATEMENTS:
+        conn.execute(statement)
+    conn.commit()
 
 
 @contextmanager
@@ -33,8 +53,15 @@ def db_connection(db_path: Path | str) -> Iterator[sqlite3.Connection]:
     closes the connection; use this helper everywhere instead.
     """
     path = Path(db_path).expanduser().resolve()
+    if not path.is_file():
+        raise DatabaseNotInitializedError(f"Database not initialized: {path}")
+
     conn = sqlite3.connect(path)
     try:
+        if not _has_papers_table(conn):
+            raise DatabaseNotInitializedError(
+                f"Database is missing required 'papers' table: {path}"
+            )
         with _indexed_paths_lock:
             if path not in _indexed_paths:
                 _ensure_indexes(conn)

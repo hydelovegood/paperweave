@@ -3,24 +3,21 @@ from __future__ import annotations
 import json
 import logging
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from paperlab.cli.results import BatchResult
 from paperlab.config import PaperLabSettings, load_settings
 from paperlab.parsing.pipeline import parse_and_persist
 from paperlab.storage.db import db_connection
 
 log = logging.getLogger(__name__)
 
+ParseResult = BatchResult
+
 _DEFAULT_PARSE_AND_PERSIST = parse_and_persist
 _SQLITE_IN_CHUNK_SIZE = 500
-
-
-@dataclass(frozen=True, slots=True)
-class ParseResult:
-    completed: list[int] = field(default_factory=list)
-    failed: list[int] = field(default_factory=list)
 
 
 @dataclass(frozen=True, slots=True)

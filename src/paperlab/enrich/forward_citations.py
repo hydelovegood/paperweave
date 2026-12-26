@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -17,6 +18,12 @@ from paperlab.enrich.identifiers import normalize_doi
 from paperlab.storage.db import db_connection
 from paperlab.storage.status import compute_citations_input_hash
 from paperlab.storage.task_runs import record_task_run
+
+log = logging.getLogger(__name__)
+
+
+class CitationProviderError(RuntimeError):
+    """Raised when every attempted upstream citation provider fails."""
 
 
 def track_forward_citations(
@@ -203,40 +210,57 @@ def _fetch_citations(
     s2_key: str,
     ncbi_key: str = "",
 ) -> list[dict]:
+    attempted = 0
+    succeeded = 0
+    errors: list[tuple[str, Exception]] = []
+
     if paper.get("pmid"):
+        attempted += 1
         try:
             citations = pubmed.get_forward_citations(
                 paper["pmid"], year_start, year_end, max_results, api_key=ncbi_key,
             )
+            succeeded += 1
             if citations:
                 for c in citations:
                     c["_source"] = "pubmed"
                 return citations
-        except Exception:
-            pass
+        except Exception as exc:
+            log.warning("PubMed citation fetch failed for pmid=%s: %s", paper["pmid"], exc)
+            errors.append(("pubmed", exc))
 
     if paper.get("openalex_id"):
+        attempted += 1
         try:
             citations = openalex.get_forward_citations(
                 paper["openalex_id"], year_start, year_end, max_results, mailto=email,
             )
+            succeeded += 1
             for c in citations:
                 c["_source"] = "openalex"
             return citations
-        except Exception:
-            pass
+        except Exception as exc:
+            log.warning("OpenAlex citation fetch failed for openalex_id=%s: %s", paper["openalex_id"], exc)
+            errors.append(("openalex", exc))
 
     s2_identifier = paper.get("s2_id") or paper.get("s2_paper_id")
     if s2_identifier:
+        attempted += 1
         try:
             citations = s2.get_forward_citations(
                 s2_identifier, year_start, year_end, max_results, api_key=s2_key,
             )
+            succeeded += 1
             for c in citations:
                 c["_source"] = "semanticscholar"
             return citations
-        except Exception:
-            pass
+        except Exception as exc:
+            log.warning("Semantic Scholar citation fetch failed for s2_id=%s: %s", s2_identifier, exc)
+            errors.append(("semanticscholar", exc))
+
+    if attempted > 0 and succeeded == 0:
+        details = "; ".join(f"{name}: {exc}" for name, exc in errors)
+        raise CitationProviderError(f"All citation providers failed ({details})") from errors[-1][1]
 
     return []
 
