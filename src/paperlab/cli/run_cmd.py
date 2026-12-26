@@ -31,9 +31,8 @@ def run_path(
     force: bool = False,
     fail_fast: bool = False,
     concurrency: int = 1,
+    force_pubmed_arxiv: bool = False,
 ) -> RunResult:
-    process_all = all_ or force
-
     echo_stage(1, 6, "Ingest")
     ingest_result = ingest_path(project_root, target, recursive=recursive)
     echo_stderr(
@@ -45,17 +44,19 @@ def run_path(
     echo_stage(2, 6, "Parse")
     parse_result = parse_path(
         project_root,
-        changed=not process_all,
-        all_=process_all,
+        changed=not all_,
+        all_=all_,
         force=force,
         fail_fast=fail_fast,
+        concurrency=concurrency,
+        force_pubmed_arxiv=force_pubmed_arxiv,
     )
 
     echo_stage(3, 6, "Summarize")
     summarized = summarize_path(
         project_root,
-        changed=not process_all,
-        all_=process_all,
+        changed=not all_,
+        all_=all_,
         force=force,
         fail_fast=fail_fast,
         concurrency=concurrency,
@@ -64,8 +65,8 @@ def run_path(
     echo_stage(4, 6, "QA")
     qa_completed = qa_path(
         project_root,
-        changed=not process_all,
-        all_=process_all,
+        changed=not all_,
+        all_=all_,
         force=force,
         fail_fast=fail_fast,
         concurrency=concurrency,
