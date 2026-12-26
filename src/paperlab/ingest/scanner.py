@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import logging
+import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
 from paperlab.utils.hashing import sha256_file
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -14,6 +18,35 @@ class ScannedFile:
     sha256: str
     size_bytes: int
     mtime_utc: str
+
+
+def _validate_discovered_pdf(entry: Path, root: Path) -> Path | None:
+    if entry.is_symlink():
+        if entry.suffix.lower() == ".pdf":
+            log.warning("Skipping symlink during PDF discovery: %s", entry)
+        return None
+
+    if entry.suffix.lower() != ".pdf":
+        return None
+
+    try:
+        resolved_entry = entry.resolve()
+    except OSError as exc:
+        log.warning("Skipping unreadable path during PDF discovery (%s): %s", exc, entry)
+        return None
+
+    if not resolved_entry.is_relative_to(root):
+        log.warning("Skipping path escaping target directory during PDF discovery: %s -> %s", entry, resolved_entry)
+        return None
+
+    if resolved_entry.suffix.lower() != ".pdf":
+        log.warning("Skipping non-PDF resolved path during PDF discovery: %s -> %s", entry, resolved_entry)
+        return None
+
+    if not resolved_entry.is_file():
+        return None
+
+    return resolved_entry
 
 
 def discover_pdf_paths(target: Path | str, recursive: bool = False) -> list[Path]:
@@ -27,8 +60,43 @@ def discover_pdf_paths(target: Path | str, recursive: bool = False) -> list[Path
     if not resolved.is_dir():
         raise FileNotFoundError(f"Target path does not exist: {resolved}")
 
-    iterator = resolved.rglob("*.pdf") if recursive else resolved.glob("*.pdf")
-    return sorted(path.resolve() for path in iterator if path.is_file())
+    discovered: list[Path] = []
+
+    if recursive:
+        for dirpath, dirnames, filenames in os.walk(resolved, followlinks=False):
+            current_dir = Path(dirpath)
+            safe_dirnames: list[str] = []
+            for dirname in dirnames:
+                subdir = current_dir / dirname
+                if subdir.is_symlink():
+                    log.warning("Skipping symlinked directory during recursive PDF discovery: %s", subdir)
+                    continue
+                try:
+                    resolved_subdir = subdir.resolve()
+                except OSError as exc:
+                    log.warning("Skipping unreadable directory during recursive PDF discovery (%s): %s", exc, subdir)
+                    continue
+                if not resolved_subdir.is_relative_to(resolved):
+                    log.warning(
+                        "Skipping directory escaping target directory during recursive PDF discovery: %s -> %s",
+                        subdir,
+                        resolved_subdir,
+                    )
+                    continue
+                safe_dirnames.append(dirname)
+            dirnames[:] = safe_dirnames
+
+            for filename in filenames:
+                validated = _validate_discovered_pdf(current_dir / filename, resolved)
+                if validated is not None:
+                    discovered.append(validated)
+    else:
+        for entry in resolved.iterdir():
+            validated = _validate_discovered_pdf(entry, resolved)
+            if validated is not None:
+                discovered.append(validated)
+
+    return sorted(discovered)
 
 
 def scan_target(
