@@ -114,6 +114,25 @@ def _extract_abstract(article: ET.Element) -> str:
     return "\n".join(parts)
 
 
+def _collect_section_paragraphs(sec: ET.Element, depth: int = 1) -> list[str]:
+    paragraphs: list[str] = []
+    for child in sec:
+        if child.tag == "p":
+            text = "".join(child.itertext()).strip()
+            if text:
+                paragraphs.append(text)
+        elif child.tag == "sec":
+            sub_depth = depth + 1
+            sub_title_el = child.find("title")
+            if sub_title_el is not None:
+                sub_title = "".join(sub_title_el.itertext()).strip()
+                if sub_title:
+                    heading = "#" * min(sub_depth, 6)
+                    paragraphs.append(f"{heading} {sub_title}")
+            paragraphs.extend(_collect_section_paragraphs(child, depth=sub_depth))
+    return paragraphs
+
+
 def _extract_sections(article: ET.Element) -> list[CanonicalSection]:
     body = article.find(".//body")
     if body is None:
@@ -122,25 +141,12 @@ def _extract_sections(article: ET.Element) -> list[CanonicalSection]:
     sections: list[CanonicalSection] = []
     order = 1
 
-    for sec in body.findall(".//sec"):
+    for sec in body.findall("sec"):
         title_el = sec.find("title")
-        name = "".join(title_el.itertext()).strip() if title_el is not None else f"Section {order}"
+        raw_title = "".join(title_el.itertext()).strip() if title_el is not None else ""
+        name = raw_title or f"Section {order}"
 
-        paragraphs = []
-        for p in sec.findall("p"):
-            text = "".join(p.itertext()).strip()
-            if text:
-                paragraphs.append(text)
-
-        # Include subsections as part of the parent section text
-        for subsec in sec.findall("sec"):
-            sub_title_el = subsec.find("title")
-            if sub_title_el is not None:
-                paragraphs.append("## " + "".join(sub_title_el.itertext()).strip())
-            for p in subsec.findall("p"):
-                text = "".join(p.itertext()).strip()
-                if text:
-                    paragraphs.append(text)
+        paragraphs = _collect_section_paragraphs(sec)
 
         if paragraphs:
             sections.append(
