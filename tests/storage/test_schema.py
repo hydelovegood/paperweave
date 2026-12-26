@@ -131,6 +131,53 @@ def test_init_project_bootstraps_production_ready_prompts() -> None:
         shutil.rmtree(tmp_root, ignore_errors=True)
 
 
+def test_db_connection_cold_start_concurrency_runs_ensure_indexes_once_after_pragmas(monkeypatch) -> None:
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    from paperlab.storage import db as db_mod
+
+    tmp_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    tmp_root.mkdir(parents=True, exist_ok=True)
+
+    try:
+        db_path = db_mod.initialize_database(tmp_root / "db" / "papers.db")
+        with db_mod._indexed_paths_lock:
+            db_mod._indexed_paths.discard(db_path)
+
+        real_ensure = db_mod._ensure_indexes
+        calls = 0
+        observed_pragmas: list[tuple[str, int, int]] = []
+        barrier = threading.Barrier(4, timeout=5.0)
+
+        def spy_ensure(conn: sqlite3.Connection) -> None:
+            nonlocal calls
+            journal_mode = conn.execute("PRAGMA journal_mode").fetchone()[0].lower()
+            busy_timeout = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+            foreign_keys = conn.execute("PRAGMA foreign_keys").fetchone()[0]
+            observed_pragmas.append((journal_mode, busy_timeout, foreign_keys))
+            time.sleep(0.05)
+            calls += 1
+            real_ensure(conn)
+
+        monkeypatch.setattr(db_mod, "_ensure_indexes", spy_ensure)
+
+        def worker() -> int:
+            barrier.wait()
+            with db_mod.db_connection(db_path) as conn:
+                return conn.execute("SELECT COUNT(*) FROM papers").fetchone()[0]
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(lambda _: worker(), range(4)))
+
+        assert results == [0, 0, 0, 0]
+        assert calls == 1
+        assert observed_pragmas == [("wal", db_mod.BUSY_TIMEOUT_MS, 1)]
+    finally:
+        shutil.rmtree(tmp_root, ignore_errors=True)
+
+
 def test_db_connection_initializes_indexes_once_under_concurrency(monkeypatch) -> None:
     import threading
     from concurrent.futures import ThreadPoolExecutor

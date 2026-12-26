@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -26,6 +26,29 @@ _WORKER_ERRORS = (
 )
 
 
+def prepare_summary_targets(
+    db_path: Path,
+    paper_ids: list[int] | None = None,
+    *,
+    changed: bool = True,
+    all_: bool = False,
+    force: bool = False,
+) -> list[int]:
+    if paper_ids:
+        target_ids = list(paper_ids)
+    elif all_:
+        target_ids = _select_all_parsed(db_path)
+    elif changed:
+        target_ids = select_papers_for_summary(db_path)
+    else:
+        target_ids = []
+    if force and target_ids:
+        _mark_pending(db_path, target_ids)
+    if not target_ids:
+        log.info("No papers to summarize.")
+    return target_ids
+
+
 def summarize_path(
     project_root: Path | str,
     paper_ids: list[int] | None = None,
@@ -40,24 +63,35 @@ def summarize_path(
     settings = load_settings(root)
     db_path = (root / settings.database.path).resolve()
 
-    if paper_ids:
-        target_ids = paper_ids
-    elif all_:
-        target_ids = _select_all_parsed(db_path)
-    elif changed:
-        target_ids = select_papers_for_summary(db_path)
-    else:
-        target_ids = []
-    if force and target_ids:
-        _mark_pending(db_path, target_ids)
+    target_ids = prepare_summary_targets(
+        db_path,
+        paper_ids=paper_ids,
+        changed=changed,
+        all_=all_,
+        force=force,
+    )
     if not target_ids:
-        log.info("No papers to summarize.")
         return []
 
     if concurrency > 1:
-        with ThreadPoolExecutor(max_workers=concurrency) as pool:
-            results = pool.map(lambda pid: _try_summarize(root, pid, fail_fast), target_ids)
-        return [pid for pid in results if pid is not None]
+        pool = ThreadPoolExecutor(max_workers=concurrency)
+        cancel_pending = False
+        completed_indices: set[int] = set()
+        try:
+            future_to_index = {
+                pool.submit(_try_summarize, root, pid, fail_fast): idx
+                for idx, pid in enumerate(target_ids)
+            }
+            for future in as_completed(future_to_index):
+                done = future.result()
+                if done is not None:
+                    completed_indices.add(future_to_index[future])
+        except BaseException:
+            cancel_pending = True
+            raise
+        finally:
+            pool.shutdown(wait=True, cancel_futures=cancel_pending)
+        return [pid for idx, pid in enumerate(target_ids) if idx in completed_indices]
 
     completed = []
     for pid in target_ids:
