@@ -27,7 +27,7 @@ def track_forward_citations(
     max_results: int | None = None,
 ) -> list[int]:
     root = Path(project_root).expanduser().resolve()
-    settings = load_settings(root, require_prompts=False)
+    settings = load_settings(root, require_prompts=False, validate_llm_trust=False)
     db_path = (root / settings.database.path).resolve()
 
     y_start = year_start or settings.citations.default_year_start

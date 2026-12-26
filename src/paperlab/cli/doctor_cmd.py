@@ -29,7 +29,12 @@ def _prompts_are_valid(root: Path) -> bool:
     return True
 
 
-def run_doctor(project_root: Path | str, check_llm: bool = False) -> dict:
+def run_doctor(
+    project_root: Path | str,
+    check_llm: bool = False,
+    *,
+    trust_project_llm_url: bool = False,
+) -> dict:
     root = Path(project_root).expanduser().resolve()
     config_path = root / "configs" / "app.yaml"
     prompts_ok = _prompts_are_valid(root)
@@ -46,8 +51,14 @@ def run_doctor(project_root: Path | str, check_llm: bool = False) -> dict:
         return report
 
     try:
-        settings = load_settings(root, require_prompts=False)
+        settings = load_settings(
+            root,
+            require_prompts=False,
+            trust_project_llm_url=trust_project_llm_url,
+        )
     except ValueError:
+        if check_llm or prompts_ok:
+            raise
         return report
     db_path = (root / settings.database.path).resolve()
     report["database"] = db_path.exists()

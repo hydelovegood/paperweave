@@ -142,7 +142,11 @@ def parse_and_persist(
     force_pubmed_arxiv: bool = False,
 ) -> CanonicalPaper:
     root = Path(project_root).expanduser().resolve()
-    resolved_settings = settings if settings is not None else load_settings(root, require_prompts=False)
+    resolved_settings = (
+        settings
+        if settings is not None
+        else load_settings(root, require_prompts=False, validate_llm_trust=False)
+    )
     db_path = (root / resolved_settings.database.path).resolve()
 
     biomed_metadata = dict(initial_metadata) if initial_metadata is not None else _get_biomed_metadata(db_path, paper_id)

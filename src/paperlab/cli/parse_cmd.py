@@ -44,7 +44,7 @@ def parse_path(
         raise ValueError("concurrency must be at least 1")
 
     root = Path(project_root).expanduser().resolve()
-    settings = load_settings(root, require_prompts=False)
+    settings = load_settings(root, require_prompts=False, validate_llm_trust=False)
     db_path = (root / settings.database.path).resolve()
 
     target_ids, paper_inputs = _prepare_parse_batch(

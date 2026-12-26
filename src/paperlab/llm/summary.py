@@ -37,9 +37,14 @@ REQUIRED_BIOMED_SUMMARY_FIELDS = (
 )
 
 
-def summarize_paper(project_root: Path | str, paper_id: int) -> dict:
+def summarize_paper(
+    project_root: Path | str,
+    paper_id: int,
+    *,
+    trust_project_llm_url: bool = False,
+) -> dict:
     root = Path(project_root).expanduser().resolve()
-    settings = load_settings(root)
+    settings = load_settings(root, trust_project_llm_url=trust_project_llm_url)
 
     db_path = (root / settings.database.path).resolve()
     parsed_path = root / settings.paths.parsed_dir / f"{paper_id}.json"

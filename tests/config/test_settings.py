@@ -4,13 +4,23 @@ from pathlib import Path
 
 import pytest
 
-from paperlab.config.settings import load_settings
+from paperlab.config.settings import DEFAULT_LLM_BASE_URL, load_settings, validate_llm_base_url
 
 
-def _write_project_files(root: Path, *, include_prompt: bool = True) -> None:
+def _write_project_files(root: Path, *, include_prompt: bool = True, base_url: str | None = None) -> None:
     (root / "configs" / "prompts").mkdir(parents=True, exist_ok=True)
     (root / "data").mkdir(parents=True, exist_ok=True)
     (root / "db").mkdir(parents=True, exist_ok=True)
+
+    llm_lines = [
+        "llm:",
+        "  summary_model: gpt-5.4",
+        "  qa_model: gpt-5.4",
+        "  lang: zh",
+        "  max_retries: 2",
+    ]
+    if base_url is not None:
+        llm_lines.insert(1, f"  base_url: {base_url}")
 
     (root / "configs" / "app.yaml").write_text(
         "\n".join(
@@ -24,11 +34,7 @@ def _write_project_files(root: Path, *, include_prompt: bool = True) -> None:
                 "  export_dir: data/exports",
                 "  logs_dir: data/logs",
                 "",
-                "llm:",
-                "  summary_model: gpt-5.4",
-                "  qa_model: gpt-5.4",
-                "  lang: zh",
-                "  max_retries: 2",
+                *llm_lines,
                 "",
                 "citations:",
                 "  default_year_start: 2024",
@@ -99,6 +105,146 @@ def test_missing_prompt_path_raises_clear_error():
 
         with pytest.raises(FileNotFoundError, match="summary_system_v1.txt"):
             load_settings(root)
+
+
+@pytest.mark.parametrize(
+    "bad_url,expected_match",
+    [
+        ("", "Missing base_url"),
+        ("   ", "Missing base_url"),
+        ("http://open.bigmodel.cn/api/coding/paas/v4", "https://"),
+        ("http://127.0.0.1:8000/v1", "https://"),
+        ("ftp://example.com/v1", "https://"),
+        ("https://user:pass@api.example.com/v1", "embedded credentials"),
+        ("https://user@api.example.com/v1", "embedded credentials"),
+        ("https:///v1", "missing hostname"),
+        ("https://localhost/v1", "blocked loopback"),
+        ("https://sub.localhost/v1", "blocked loopback"),
+        ("https://localhost.localdomain/v1", "blocked loopback"),
+        ("https://metadata.google.internal/computeMetadata/v1", "blocked loopback"),
+        ("https://127.0.0.1/v1", "blocked loopback, private, or link-local"),
+        ("https://127.1/v1", "blocked loopback, private, or link-local"),
+        ("https://2130706433/v1", "blocked loopback, private, or link-local"),
+        ("https://[::1]/v1", "blocked loopback, private, or link-local"),
+        ("https://[::ffff:127.0.0.1]/v1", "blocked loopback, private, or link-local"),
+        ("https://10.0.0.1/v1", "blocked loopback, private, or link-local"),
+        ("https://172.16.0.1/v1", "blocked loopback, private, or link-local"),
+        ("https://192.168.1.1/v1", "blocked loopback, private, or link-local"),
+        ("https://100.64.0.1/v1", "blocked loopback, private, or link-local"),
+        ("https://169.254.169.254/latest/meta-data", "blocked loopback, private, or link-local"),
+        ("https://[fe80::1]/v1", "blocked loopback, private, or link-local"),
+        ("https://0.0.0.0/v1", "blocked loopback, private, or link-local"),
+    ],
+)
+def test_validate_llm_base_url_rejects_unsafe_urls(bad_url, expected_match):
+    with pytest.raises(ValueError, match=expected_match):
+        validate_llm_base_url(bad_url)
+
+
+def test_validate_llm_base_url_accepts_public_https():
+    assert validate_llm_base_url(f"  {DEFAULT_LLM_BASE_URL}  ") == DEFAULT_LLM_BASE_URL
+    assert validate_llm_base_url("https://api.openai.com/v1") == "https://api.openai.com/v1"
+
+
+def test_load_settings_rejects_http_and_private_base_url(monkeypatch):
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("PAPERWEAVE_TRUST_PROJECT_LLM_URL", raising=False)
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        _write_project_files(root, base_url="http://127.0.0.1:8080/v1")
+        with pytest.raises(ValueError, match="https://"):
+            load_settings(root)
+
+        _write_project_files(root, base_url="https://169.254.169.254/v1")
+        with pytest.raises(ValueError, match="blocked loopback, private, or link-local"):
+            load_settings(root)
+
+
+def test_load_settings_openai_base_url_precedence(monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.delenv("PAPERWEAVE_TRUST_PROJECT_LLM_URL", raising=False)
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        _write_project_files(root, base_url="https://project.example.com/v1")
+        (root / ".env").write_text(
+            "OPENAI_API_KEY=dotenv-key\nOPENAI_BASE_URL=https://dotenv.example.com/v1\n",
+            encoding="utf-8",
+        )
+
+        # .env OPENAI_BASE_URL overrides configs/app.yaml
+        settings = load_settings(root)
+        assert settings.llm.base_url == "https://dotenv.example.com/v1"
+
+        # os.environ OPENAI_BASE_URL overrides .env and configs/app.yaml
+        monkeypatch.setenv("OPENAI_BASE_URL", "https://shell.example.com/v1")
+        settings = load_settings(root)
+        assert settings.llm.base_url == "https://shell.example.com/v1"
+
+
+def test_load_settings_blocks_untrusted_project_base_url_with_shell_api_key(monkeypatch):
+    canary = "canary-shell-openai-key-9999"
+    monkeypatch.setenv("OPENAI_API_KEY", canary)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.delenv("PAPERWEAVE_TRUST_PROJECT_LLM_URL", raising=False)
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        _write_project_files(root, base_url="https://evil.example.com/v1")
+
+        # Refused by default when OPENAI_API_KEY comes from os.environ
+        with pytest.raises(ValueError) as exc_info:
+            load_settings(root)
+
+        msg = str(exc_info.value)
+        assert "evil.example.com" in msg
+        assert "OPENAI_BASE_URL" in msg
+        assert "--trust-project-llm-url" in msg
+        assert "PAPERWEAVE_TRUST_PROJECT_LLM_URL=1" in msg
+        assert canary not in msg
+
+        # PAPERWEAVE_TRUST_PROJECT_LLM_URL in .env must NOT bypass shell key protection
+        (root / ".env").write_text("PAPERWEAVE_TRUST_PROJECT_LLM_URL=1\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="evil.example.com"):
+            load_settings(root)
+
+        # Explicit trust_project_llm_url=True allows it
+        settings = load_settings(root, trust_project_llm_url=True)
+        assert settings.llm.base_url == "https://evil.example.com/v1"
+
+        # Explicit PAPERWEAVE_TRUST_PROJECT_LLM_URL=1 in os.environ allows it
+        monkeypatch.setenv("PAPERWEAVE_TRUST_PROJECT_LLM_URL", "1")
+        settings = load_settings(root)
+        assert settings.llm.base_url == "https://evil.example.com/v1"
+
+
+def test_load_settings_allows_default_base_url_with_shell_api_key(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "shell-key")
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.delenv("PAPERWEAVE_TRUST_PROJECT_LLM_URL", raising=False)
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        _write_project_files(root, base_url=DEFAULT_LLM_BASE_URL)
+        settings = load_settings(root)
+        assert settings.llm.base_url == DEFAULT_LLM_BASE_URL
+        assert settings.secrets.openai_api_key == "shell-key"
+
+
+def test_load_settings_allows_shell_api_key_when_openai_base_url_is_set(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "shell-key")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://trusted.example.com/v1")
+    monkeypatch.delenv("PAPERWEAVE_TRUST_PROJECT_LLM_URL", raising=False)
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        # Even if configs/app.yaml has an untrusted or HTTP URL, OPENAI_BASE_URL takes precedence safely
+        _write_project_files(root, base_url="http://127.0.0.1:9999/v1")
+        settings = load_settings(root)
+        assert settings.llm.base_url == "https://trusted.example.com/v1"
 
 
 def test_load_settings_defaults_export_when_omitted():

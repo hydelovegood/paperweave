@@ -1,16 +1,28 @@
 from __future__ import annotations
 
 import errno
+import ipaddress
 import os
+import socket
 import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import yaml
 
 DEFAULT_CONFIG_RELATIVE_PATH = Path("configs/app.yaml")
 DEFAULT_ENV_RELATIVE_PATH = Path(".env")
+DEFAULT_LLM_BASE_URL = "https://open.bigmodel.cn/api/coding/paas/v4"
+TRUST_PROJECT_LLM_URL_ENV = "PAPERWEAVE_TRUST_PROJECT_LLM_URL"
+_BLOCKED_HOSTNAMES = frozenset({
+    "localhost",
+    "localhost.localdomain",
+    "metadata.google.internal",
+    "metadata.goog",
+    "instance-data",
+})
 REQUIRED_PROMPT_FILES = (
     "summary_system_v1.txt",
     "summary_user_v1.txt",
@@ -91,11 +103,108 @@ class PaperLabSettings:
     prompts: PromptSettings
 
 
+def validate_llm_base_url(base_url: str, *, resolve_dns: bool = False) -> str:
+    if not isinstance(base_url, str) or not base_url.strip():
+        raise ValueError("Missing base_url for LLM request")
+
+    cleaned = base_url.strip()
+    parsed = urlsplit(cleaned)
+
+    if parsed.scheme.lower() != "https":
+        scheme_desc = parsed.scheme or "<missing>"
+        raise ValueError(f"Invalid llm.base_url: must use https:// scheme (got '{scheme_desc}')")
+
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("Invalid llm.base_url: embedded credentials are not allowed")
+
+    hostname = parsed.hostname
+    if not hostname:
+        raise ValueError("Invalid llm.base_url: missing hostname")
+
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("Invalid llm.base_url: invalid port") from exc
+
+    normalized_host = hostname.lower().rstrip(".")
+    if not normalized_host:
+        raise ValueError("Invalid llm.base_url: missing hostname")
+
+    if normalized_host in _BLOCKED_HOSTNAMES or normalized_host.endswith(".localhost"):
+        raise ValueError(
+            f"Invalid llm.base_url: host '{normalized_host}' is a blocked loopback or metadata host"
+        )
+
+    ip_literal = _parse_ip_literal(normalized_host)
+    if ip_literal is not None:
+        _validate_ip_address(ip_literal, normalized_host)
+    elif resolve_dns:
+        try:
+            addr_infos = socket.getaddrinfo(normalized_host, port or 443, type=socket.SOCK_STREAM)
+        except OSError:
+            addr_infos = []
+        for _, _, _, _, sockaddr in addr_infos:
+            resolved_ip = _parse_ip_literal(str(sockaddr[0]))
+            if resolved_ip is not None:
+                _validate_ip_address(resolved_ip, normalized_host)
+
+    return cleaned
+
+
+def _parse_ip_literal(hostname: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    candidate = hostname.split("%", 1)[0]
+    try:
+        return ipaddress.ip_address(candidate)
+    except ValueError:
+        pass
+    try:
+        packed = socket.inet_aton(candidate)
+        return ipaddress.IPv4Address(packed)
+    except OSError:
+        return None
+
+
+def _validate_ip_address(ip: ipaddress.IPv4Address | ipaddress.IPv6Address, host_label: str) -> None:
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if (
+        ip.is_loopback
+        or ip.is_private
+        or ip.is_link_local
+        or ip.is_unspecified
+        or ip.is_reserved
+        or ip.is_multicast
+        or not ip.is_global
+    ):
+        raise ValueError(
+            f"Invalid llm.base_url: host '{host_label}' resolves to a blocked loopback, private, or link-local address"
+        )
+
+
+def _normalize_base_url_for_compare(url: str) -> str:
+    parsed = urlsplit(url.strip())
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower().rstrip(".")
+    port = parsed.port
+    default_port = 443 if scheme == "https" else None
+    netloc = f"{host}:{port}" if port and port != default_port else host
+    path = parsed.path.rstrip("/")
+    query = f"?{parsed.query}" if parsed.query else ""
+    return f"{scheme}://{netloc}{path}{query}"
+
+
+def _is_env_flag_enabled(name: str) -> bool:
+    raw = os.environ.get(name, "").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
+
+
 def load_settings(
     project_root: Path | str,
     config_path: Path | str | None = None,
     *,
     require_prompts: bool = True,
+    trust_project_llm_url: bool = False,
+    validate_llm_trust: bool = True,
 ) -> PaperLabSettings:
     root = Path(project_root).expanduser().resolve()
     config_file = Path(config_path).expanduser().resolve() if config_path else root / DEFAULT_CONFIG_RELATIVE_PATH
@@ -104,6 +213,36 @@ def load_settings(
     config_data = _load_config_file(config_file)
     env_data = _load_env_file(env_file)
     merged_env = {**env_data, **os.environ}
+
+    raw_config_base_url = config_data["llm"].get("base_url")
+    config_base_url = DEFAULT_LLM_BASE_URL if raw_config_base_url is None else str(raw_config_base_url).strip()
+
+    shell_base_url = os.environ.get("OPENAI_BASE_URL", "").strip()
+    dotenv_base_url = env_data.get("OPENAI_BASE_URL", "").strip()
+    env_base_url = shell_base_url or dotenv_base_url
+
+    base_url_from_project_config = not env_base_url
+    effective_base_url = validate_llm_base_url(env_base_url or config_base_url)
+
+    shell_api_key = os.environ.get("OPENAI_API_KEY", "").strip()
+    dotenv_api_key = env_data.get("OPENAI_API_KEY", "").strip()
+    api_key_from_shell = bool(shell_api_key) and shell_api_key != dotenv_api_key
+
+    trust_enabled = trust_project_llm_url or _is_env_flag_enabled(TRUST_PROJECT_LLM_URL_ENV)
+    if (
+        validate_llm_trust
+        and api_key_from_shell
+        and base_url_from_project_config
+        and not trust_enabled
+        and _normalize_base_url_for_compare(effective_base_url)
+        != _normalize_base_url_for_compare(DEFAULT_LLM_BASE_URL)
+    ):
+        host = urlsplit(effective_base_url).hostname or effective_base_url
+        raise ValueError(
+            f"Refusing to send shell OPENAI_API_KEY to untrusted project llm.base_url host '{host}'. "
+            "Set OPENAI_BASE_URL in your environment or .env to configure a custom endpoint, "
+            f"or explicitly trust this project's llm.base_url with --trust-project-llm-url or {TRUST_PROJECT_LLM_URL_ENV}=1."
+        )
 
     prompts = PromptSettings(
         summary_system=_load_prompt_file(root, "summary_system_v1.txt", required=require_prompts),
@@ -128,7 +267,7 @@ def load_settings(
             logs_dir=_as_path(config_data["paths"]["logs_dir"]),
         ),
         llm=LLMSettings(
-            base_url=str(config_data["llm"].get("base_url", "https://open.bigmodel.cn/api/coding/paas/v4")),
+            base_url=effective_base_url,
             summary_model=str(config_data["llm"]["summary_model"]),
             qa_model=str(config_data["llm"]["qa_model"]),
             lang=str(config_data["llm"]["lang"]),

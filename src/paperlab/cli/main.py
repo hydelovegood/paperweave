@@ -142,7 +142,22 @@ def parse(project_root, paper_ids, changed, all_, force, fail_fast, concurrency,
     is_flag=True,
     help="Run PubMed pre-enrichment even for non-biomedical arXiv preprints",
 )
-def run(project_root, target, recursive, all_, force, fail_fast, concurrency, pubmed_arxiv):
+@click.option(
+    "--trust-project-llm-url",
+    is_flag=True,
+    help="Trust a non-default llm.base_url from configs/app.yaml when using shell OPENAI_API_KEY",
+)
+def run(
+    project_root,
+    target,
+    recursive,
+    all_,
+    force,
+    fail_fast,
+    concurrency,
+    pubmed_arxiv,
+    trust_project_llm_url,
+):
     """Run ingest, parse, summary, QA, and exports"""
     result = run_cmd.run_path(
         project_root,
@@ -153,6 +168,7 @@ def run(project_root, target, recursive, all_, force, fail_fast, concurrency, pu
         fail_fast=fail_fast,
         concurrency=concurrency,
         force_pubmed_arxiv=pubmed_arxiv,
+        trust_project_llm_url=trust_project_llm_url,
     )
     log.info("Run complete")
     log.info("- discovered: %s", result.ingest.discovered)
@@ -179,7 +195,8 @@ def run(project_root, target, recursive, all_, force, fail_fast, concurrency, pu
 @click.option("--force", is_flag=True, help="Force rerun for specified paper IDs")
 @click.option("--fail-fast", is_flag=True, help="Stop on first failed paper")
 @click.option("--concurrency", type=int, default=1, show_default=True, help="Parallel LLM calls")
-def summarize(project_root, paper_ids, changed, all_, force, fail_fast, concurrency):
+@click.option("--trust-project-llm-url", is_flag=True, help="Trust a non-default llm.base_url from configs/app.yaml when using shell OPENAI_API_KEY")
+def summarize(project_root, paper_ids, changed, all_, force, fail_fast, concurrency, trust_project_llm_url):
     """Generate structured summaries"""
     ids = list(paper_ids) if paper_ids else None
     completed = summarize_cmd.summarize_path(
@@ -190,6 +207,7 @@ def summarize(project_root, paper_ids, changed, all_, force, fail_fast, concurre
         force=force,
         fail_fast=fail_fast,
         concurrency=concurrency,
+        trust_project_llm_url=trust_project_llm_url,
     )
     log.info("Summary complete: %d paper(s) processed", len(completed))
 
@@ -207,7 +225,8 @@ def summarize(project_root, paper_ids, changed, all_, force, fail_fast, concurre
 @click.option("--force", is_flag=True, help="Force rerun for specified paper IDs")
 @click.option("--fail-fast", is_flag=True, help="Stop on first failed paper")
 @click.option("--concurrency", type=int, default=1, show_default=True, help="Parallel LLM calls")
-def qa(project_root, paper_ids, changed, all_, force, fail_fast, concurrency):
+@click.option("--trust-project-llm-url", is_flag=True, help="Trust a non-default llm.base_url from configs/app.yaml when using shell OPENAI_API_KEY")
+def qa(project_root, paper_ids, changed, all_, force, fail_fast, concurrency, trust_project_llm_url):
     """Generate deep Q&A"""
     ids = list(paper_ids) if paper_ids else None
     completed = qa_cmd.qa_path(
@@ -218,6 +237,7 @@ def qa(project_root, paper_ids, changed, all_, force, fail_fast, concurrency):
         force=force,
         fail_fast=fail_fast,
         concurrency=concurrency,
+        trust_project_llm_url=trust_project_llm_url,
     )
     log.info("QA complete: %d paper(s) processed", len(completed))
 
@@ -273,9 +293,14 @@ def export_qa(project_root):
 @cli.command()
 @click.argument("project_root")
 @click.option("--check-llm", is_flag=True, help="Run a live minimal LLM connectivity check")
-def doctor(project_root, check_llm):
+@click.option("--trust-project-llm-url", is_flag=True, help="Trust a non-default llm.base_url from configs/app.yaml when using shell OPENAI_API_KEY")
+def doctor(project_root, check_llm, trust_project_llm_url):
     """Validate project and environment health"""
-    report = doctor_cmd.run_doctor(project_root, check_llm=check_llm)
+    report = doctor_cmd.run_doctor(
+        project_root,
+        check_llm=check_llm,
+        trust_project_llm_url=trust_project_llm_url,
+    )
     for key, value in report.items():
         log.info("%s: %s", key, value)
 

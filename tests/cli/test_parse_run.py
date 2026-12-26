@@ -353,6 +353,7 @@ def test_run_path_forwards_concurrency_to_parse_path(monkeypatch) -> None:
     from paperlab.cli.parse_cmd import ParseResult
     from paperlab.ingest.registry import IngestResult
 
+    monkeypatch.setattr("paperlab.cli.run_cmd.load_settings", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         "paperlab.cli.run_cmd.ingest_path",
         lambda *args, **kwargs: IngestResult(discovered=0, registered=0, updated=0, skipped_duplicates=0),

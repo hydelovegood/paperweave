@@ -1,4 +1,5 @@
 from paperlab.config.settings import (
+    DEFAULT_LLM_BASE_URL,
     CitationSettings,
     DatabaseSettings,
     ExportSettings,
@@ -9,11 +10,13 @@ from paperlab.config.settings import (
     SecretSettings,
     load_settings,
     read_prompt_file,
+    validate_llm_base_url,
     validate_prompt_path,
 )
 
 __all__ = [
     "CitationSettings",
+    "DEFAULT_LLM_BASE_URL",
     "DatabaseSettings",
     "ExportSettings",
     "LLMSettings",
@@ -23,5 +26,6 @@ __all__ = [
     "SecretSettings",
     "load_settings",
     "read_prompt_file",
+    "validate_llm_base_url",
     "validate_prompt_path",
 ]
