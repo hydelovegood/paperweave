@@ -131,6 +131,124 @@ def test_init_project_bootstraps_production_ready_prompts() -> None:
         shutil.rmtree(tmp_root, ignore_errors=True)
 
 
+def test_papers_dedup_indexes_exist_and_are_used_in_query_plans() -> None:
+    tmp_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    tmp_root.mkdir(parents=True, exist_ok=True)
+    _write_project_files(tmp_root)
+
+    try:
+        from paperlab.cli.init_cmd import init_project
+
+        db_path = init_project(str(tmp_root))
+
+        expected_indexes = {
+            "idx_papers_doi",
+            "idx_papers_openalex_id",
+            "idx_papers_s2_paper_id",
+            "idx_papers_pmid",
+            "idx_papers_canonical_title_year",
+        }
+
+        with sqlite3.connect(db_path) as conn:
+            existing_indexes = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='papers'"
+                ).fetchall()
+            }
+            assert expected_indexes.issubset(existing_indexes)
+
+            queries = [
+                ("SELECT id FROM papers WHERE doi = ?", ("10.1234/example",), "idx_papers_doi"),
+                ("SELECT id FROM papers WHERE openalex_id = ?", ("https://openalex.org/W1",), "idx_papers_openalex_id"),
+                ("SELECT id FROM papers WHERE s2_paper_id = ?", ("s2-123",), "idx_papers_s2_paper_id"),
+                ("SELECT id FROM papers WHERE pmid = ?", ("12345678",), "idx_papers_pmid"),
+                (
+                    "SELECT id FROM papers WHERE canonical_title = ? AND year = ?",
+                    ("Example Paper", 2025),
+                    "idx_papers_canonical_title_year",
+                ),
+            ]
+            for sql, params, index_name in queries:
+                plan_rows = conn.execute(f"EXPLAIN QUERY PLAN {sql}", params).fetchall()
+                plan_text = " ".join(str(row[3]) for row in plan_rows)
+                assert "SEARCH papers USING" in plan_text, f"Expected index search for {sql}, got: {plan_text}"
+                assert f"INDEX {index_name}" in plan_text, f"Expected {index_name} for {sql}, got: {plan_text}"
+    finally:
+        shutil.rmtree(tmp_root, ignore_errors=True)
+
+
+def test_pre_pmid_database_migrates_columns_before_creating_indexes() -> None:
+    tmp_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    tmp_root.mkdir(parents=True, exist_ok=True)
+    db_path = tmp_root / "legacy.db"
+
+    try:
+        from paperlab.storage.db import db_connection, initialize_database
+
+        with sqlite3.connect(db_path) as conn:
+            conn.execute(
+                """
+                CREATE TABLE papers (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    paper_uid TEXT NOT NULL UNIQUE,
+                    canonical_title TEXT,
+                    year INTEGER,
+                    doi TEXT,
+                    openalex_id TEXT,
+                    s2_paper_id TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE qa_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    paper_id INTEGER NOT NULL,
+                    qa_type TEXT NOT NULL,
+                    question TEXT NOT NULL,
+                    answer_text TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.commit()
+
+        # Opening a pre-pmid DB via db_connection should still create valid indexes
+        # without rolling back the batch when idx_papers_pmid cannot be created yet.
+        with db_connection(db_path) as conn:
+            indexes_before_init = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='papers'"
+                ).fetchall()
+            }
+        assert {
+            "idx_papers_doi",
+            "idx_papers_openalex_id",
+            "idx_papers_s2_paper_id",
+            "idx_papers_canonical_title_year",
+        }.issubset(indexes_before_init)
+        assert "idx_papers_pmid" not in indexes_before_init
+
+        # Running initialize_database should migrate pmid before creating idx_papers_pmid.
+        initialize_database(db_path)
+        with sqlite3.connect(db_path) as conn:
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(papers)").fetchall()}
+            indexes_after_init = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='papers'"
+                ).fetchall()
+            }
+        assert "pmid" in columns
+        assert "idx_papers_pmid" in indexes_after_init
+    finally:
+        shutil.rmtree(tmp_root, ignore_errors=True)
+
+
 def test_db_connection_initializes_indexes_once_under_concurrency(monkeypatch) -> None:
     import threading
     from concurrent.futures import ThreadPoolExecutor
