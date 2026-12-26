@@ -4,7 +4,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-from paperlab.config import load_settings
+from paperlab.config import load_settings, read_prompt_file, validate_prompt_path
 from paperlab.llm.client import call_llm, extract_json_object
 from paperlab.llm.task_common import infer_prompt_version, write_llm_log
 from paperlab.storage.db import db_connection
@@ -53,19 +53,21 @@ def summarize_paper(project_root: Path | str, paper_id: int) -> dict:
     paper_type = classify_paper(paper)
 
     if paper_type == "biomedical":
-        system_prompt_path = root / "configs" / "prompts" / "summary_biomed_v1.txt"
-        user_prompt_path = root / "configs" / "prompts" / "summary_biomed_user_v1.txt"
-        if not system_prompt_path.exists():
-            system_prompt_path = root / settings.prompts.summary_system
-            user_prompt_path = root / settings.prompts.summary_user
+        try:
+            system_prompt_path = validate_prompt_path(root, "summary_biomed_v1.txt")
+        except FileNotFoundError:
+            system_prompt_path = validate_prompt_path(root, settings.prompts.summary_system)
+            user_prompt_path = validate_prompt_path(root, settings.prompts.summary_user)
+        else:
+            user_prompt_path = validate_prompt_path(root, "summary_biomed_user_v1.txt")
     else:
-        system_prompt_path = root / settings.prompts.summary_system
-        user_prompt_path = root / settings.prompts.summary_user
+        system_prompt_path = validate_prompt_path(root, settings.prompts.summary_system)
+        user_prompt_path = validate_prompt_path(root, settings.prompts.summary_user)
 
-    system_prompt = system_prompt_path.read_text(encoding="utf-8")
+    system_prompt = read_prompt_file(root, system_prompt_path)
     system_prompt = system_prompt.replace("{research_context}", settings.llm.research_context)
 
-    user_template = user_prompt_path.read_text(encoding="utf-8")
+    user_template = read_prompt_file(root, user_prompt_path)
     sections_text = "\n\n".join(
         f"## {s['name']}\n{s['text']}" for s in paper.get("sections", [])
     )
@@ -169,7 +171,13 @@ def select_papers_for_summary(db_path: Path | str) -> list[int]:
     db = Path(db_path).expanduser().resolve()
     with db_connection(db) as conn:
         rows = conn.execute(
-            "SELECT id FROM papers WHERE summary_status IN ('pending', 'stale', 'failed') AND parse_status = 'done' ORDER BY id"
+            """
+            SELECT id FROM papers
+            WHERE summary_status IN ('pending', 'stale', 'failed')
+              AND parse_status = 'done'
+              AND EXISTS (SELECT 1 FROM paper_files pf WHERE pf.paper_id = papers.id)
+            ORDER BY id
+            """
         ).fetchall()
     return [row[0] for row in rows]
 

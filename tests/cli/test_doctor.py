@@ -122,3 +122,72 @@ def test_doctor_reports_missing_prompts_without_crashing(monkeypatch):
         assert report["database"] is False
     finally:
         shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_doctor_rejects_symlinked_standard_prompt(tmp_path, monkeypatch):
+    from paperlab.cli.doctor_cmd import run_doctor
+
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+    _write_project_files(project_root)
+
+    outside = tmp_path / "outside.txt"
+    outside.write_text("external content", encoding="utf-8")
+    prompt_path = project_root / "configs" / "prompts" / "summary_system_v1.txt"
+    prompt_path.unlink()
+    prompt_path.symlink_to(outside)
+
+    monkeypatch.setattr("paperlab.cli.doctor_cmd._dependency_status", lambda: {"openai": True})
+
+    report = run_doctor(project_root, check_llm=False)
+
+    assert report["config"] is True
+    assert report["prompts"] is False
+
+
+def test_doctor_rejects_symlinked_biomed_prompt(tmp_path, monkeypatch):
+    from paperlab.cli.doctor_cmd import run_doctor
+
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+    _write_project_files(project_root)
+
+    outside = tmp_path / "outside_biomed.txt"
+    outside.write_text("external content", encoding="utf-8")
+    (project_root / "configs" / "prompts" / "qa_biomed_v1.txt").symlink_to(outside)
+
+    monkeypatch.setattr("paperlab.cli.doctor_cmd._dependency_status", lambda: {"openai": True})
+
+    report = run_doctor(project_root, check_llm=False)
+
+    assert report["config"] is True
+    assert report["prompts"] is False
+
+
+def test_doctor_rejects_symlinked_prompts_directory(tmp_path, monkeypatch):
+    from paperlab.cli.doctor_cmd import run_doctor
+
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+    _write_project_files(project_root)
+
+    outside_dir = tmp_path / "outside_prompts"
+    outside_dir.mkdir()
+    for filename in (
+        "summary_system_v1.txt",
+        "summary_user_v1.txt",
+        "qa_system_v1.txt",
+        "qa_user_v1.txt",
+    ):
+        (outside_dir / filename).write_text("outside", encoding="utf-8")
+
+    prompts_dir = project_root / "configs" / "prompts"
+    shutil.rmtree(prompts_dir)
+    prompts_dir.symlink_to(outside_dir)
+
+    monkeypatch.setattr("paperlab.cli.doctor_cmd._dependency_status", lambda: {"openai": True})
+
+    report = run_doctor(project_root, check_llm=False)
+
+    assert report["config"] is True
+    assert report["prompts"] is False

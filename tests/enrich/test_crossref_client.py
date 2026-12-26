@@ -75,7 +75,7 @@ def test_resolve_by_doi_omits_select_param(monkeypatch):
 
     result = crossref_client.resolve_by_doi("10.1000/single", mailto="user@example.com")
 
-    assert captured["url"] == "https://api.crossref.org/works/10.1000/single"
+    assert captured["url"] == "https://api.crossref.org/works/10.1000%2Fsingle"
     assert "params" not in captured["kwargs"]
     assert captured["kwargs"]["headers"] == {"User-Agent": "PaperLab/0.1 (mailto:user@example.com)"}
     assert result == {

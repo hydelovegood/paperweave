@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 from paperlab.enrich.http import get_json
+from paperlab.enrich.identifiers import encode_path_segment, normalize_doi
 
 _BASE = "https://api.unpaywall.org/v2"
 
 
 def check_oa(doi: str, email: str) -> dict | None:
-    resp = get_json(f"{_BASE}/{doi}", params={"email": email}, timeout=30)
+    valid_doi = normalize_doi(doi)
+    if not valid_doi:
+        return None
+    resp = get_json(f"{_BASE}/{encode_path_segment(valid_doi)}", params={"email": email}, timeout=30)
     if resp.status_code == 404:
         return None
     resp.raise_for_status()

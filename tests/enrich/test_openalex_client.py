@@ -31,7 +31,7 @@ def test_resolve_by_doi_sends_select_param(monkeypatch):
 
     result = openalex_client.resolve_by_doi("10.1234/test", mailto="user@example.com")
 
-    assert captured["url"] == "https://api.openalex.org/works/doi:10.1234/test"
+    assert captured["url"] == "https://api.openalex.org/works/doi:10.1234%2Ftest"
     assert captured["kwargs"]["params"] == {
         "select": EXPECTED_SELECT,
         "mailto": "user@example.com",
