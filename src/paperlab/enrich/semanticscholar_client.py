@@ -1,17 +1,30 @@
 from __future__ import annotations
 
 from paperlab.enrich.http import get_json
+from paperlab.enrich.identifiers import (
+    encode_path_segment,
+    encode_s2_id,
+    normalize_doi,
+    validate_arxiv_id,
+    validate_s2_id,
+)
 
 _BASE = "https://api.semanticscholar.org/graph/v1"
 _FIELDS = "externalIds,title,year,isOpenAccess,openAccessPdf"
 
 
 def resolve_by_arxiv(arxiv_id: str, api_key: str = "") -> dict | None:
-    return _resolve(f"ARXIV:{arxiv_id}", api_key)
+    valid_arxiv_id = validate_arxiv_id(arxiv_id)
+    if not valid_arxiv_id:
+        return None
+    return _resolve(f"ARXIV:{valid_arxiv_id}", api_key)
 
 
 def resolve_by_doi(doi: str, api_key: str = "") -> dict | None:
-    return _resolve(f"DOI:{doi}", api_key)
+    valid_doi = normalize_doi(doi)
+    if not valid_doi:
+        return None
+    return _resolve(f"DOI:{valid_doi}", api_key)
 
 
 def resolve_by_title(title: str, api_key: str = "") -> dict | None:
@@ -36,9 +49,12 @@ def get_forward_citations(
     max_results: int,
     api_key: str = "",
 ) -> list[dict]:
+    valid_s2_id = validate_s2_id(s2_id)
+    if not valid_s2_id:
+        return []
     headers = _headers(api_key)
     resp = get_json(
-        f"{_BASE}/paper/{s2_id}/citations",
+        f"{_BASE}/paper/{encode_s2_id(valid_s2_id)}/citations",
         params={"fields": "externalIds,title,year,isOpenAccess,openAccessPdf", "limit": max_results},
         headers=headers,
         timeout=30,
@@ -56,10 +72,32 @@ def get_forward_citations(
     return results
 
 
+def _encode_paper_id(paper_id: str) -> str | None:
+    if not isinstance(paper_id, str) or not paper_id:
+        return None
+    if paper_id.startswith("DOI:"):
+        valid_doi = normalize_doi(paper_id[4:])
+        if not valid_doi:
+            return None
+        return f"DOI:{encode_path_segment(valid_doi)}"
+    if paper_id.startswith("ARXIV:"):
+        valid_arxiv_id = validate_arxiv_id(paper_id[6:])
+        if not valid_arxiv_id:
+            return None
+        return f"ARXIV:{encode_path_segment(valid_arxiv_id)}"
+    valid_s2_id = validate_s2_id(paper_id)
+    if not valid_s2_id:
+        return None
+    return encode_s2_id(valid_s2_id)
+
+
 def _resolve(paper_id: str, api_key: str) -> dict | None:
+    encoded_paper_id = _encode_paper_id(paper_id)
+    if not encoded_paper_id:
+        return None
     headers = _headers(api_key)
     resp = get_json(
-        f"{_BASE}/paper/{paper_id}",
+        f"{_BASE}/paper/{encoded_paper_id}",
         params={"fields": _FIELDS},
         headers=headers,
         timeout=30,

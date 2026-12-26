@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -10,6 +11,7 @@ from paperlab.storage.schema import INDEX_STATEMENTS, create_all_tables
 BUSY_TIMEOUT_MS = 5000
 
 _indexed_paths: set[Path] = set()
+_indexed_paths_lock = threading.Lock()
 
 
 def _ensure_indexes(conn: sqlite3.Connection) -> None:
@@ -33,9 +35,10 @@ def db_connection(db_path: Path | str) -> Iterator[sqlite3.Connection]:
     path = Path(db_path).expanduser().resolve()
     conn = sqlite3.connect(path)
     try:
-        if path not in _indexed_paths:
-            _ensure_indexes(conn)
-            _indexed_paths.add(path)
+        with _indexed_paths_lock:
+            if path not in _indexed_paths:
+                _ensure_indexes(conn)
+                _indexed_paths.add(path)
         # journal_mode is persistent, so this also upgrades pre-WAL databases.
         conn.execute("PRAGMA journal_mode = WAL")
         conn.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
