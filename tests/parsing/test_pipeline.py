@@ -487,3 +487,158 @@ def test_parse_and_persist_continues_when_biomed_pre_enrich_lookup_fails(monkeyp
         assert status == "done"
     finally:
         shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_parse_and_persist_skips_pubmed_for_non_biomedical_arxiv_pdf(monkeypatch) -> None:
+    project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    project_root.mkdir(parents=True, exist_ok=True)
+    _write_project_files(project_root)
+
+    try:
+        from paperlab.cli.init_cmd import init_project
+        from paperlab.parsing.pipeline import parse_and_persist
+
+        db_path = init_project(project_root)
+        now = "2026-04-10T00:00:00+00:00"
+        with sqlite3.connect(db_path) as conn:
+            paper_row_id = conn.execute(
+                """
+                INSERT INTO papers (
+                    paper_uid, parse_status, enrich_status, summary_status,
+                    qa_status, graph_status, citation_status, created_at, updated_at
+                )
+                VALUES (?, 'pending', 'pending', 'pending', 'pending', 'pending', 'pending', ?, ?)
+                """,
+                ("paper-arxiv-cs", now, now),
+            ).lastrowid
+            conn.commit()
+
+        pubmed_calls: list[str] = []
+        head_reads = 0
+
+        def fake_head(_path, max_pages=2):
+            nonlocal head_reads
+            head_reads += 1
+            return (
+                "Scaling Laws for Distributed Reinforcement Learning\n"
+                "arXiv:2501.12345 [cs.LG]\n"
+                "https://doi.org/10.48550/arXiv.2501.12345"
+            )
+
+        monkeypatch.setattr("paperlab.enrich.biomed_pre_enrich.read_pdf_head_text", fake_head)
+        monkeypatch.setattr("paperlab.parsing.pipeline.read_pdf_head_text", fake_head)
+        monkeypatch.setattr(
+            "paperlab.enrich.pubmed_client.resolve_by_doi",
+            lambda *args, **kwargs: pubmed_calls.append("doi") or None,
+        )
+        monkeypatch.setattr(
+            "paperlab.enrich.pubmed_client.resolve_by_title",
+            lambda *args, **kwargs: pubmed_calls.append("title") or None,
+        )
+        monkeypatch.setattr(
+            "paperlab.parsing.pipeline.parse_arxiv_paper",
+            lambda arxiv_id, token=None: _sample_paper(source="deepxiv", arxiv_id=arxiv_id),
+        )
+
+        canonical = parse_and_persist(project_root, paper_row_id, "arxiv_cs.pdf")
+
+        assert canonical.source == "deepxiv"
+        assert canonical.arxiv_id == "2501.12345"
+        assert pubmed_calls == []
+        assert head_reads == 1
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_parse_and_persist_force_pubmed_arxiv_overrides_gating(monkeypatch) -> None:
+    project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    project_root.mkdir(parents=True, exist_ok=True)
+    _write_project_files(project_root)
+
+    try:
+        from paperlab.cli.init_cmd import init_project
+        from paperlab.parsing.pipeline import parse_and_persist
+
+        db_path = init_project(project_root)
+        now = "2026-04-10T00:00:00+00:00"
+        with sqlite3.connect(db_path) as conn:
+            paper_row_id = conn.execute(
+                """
+                INSERT INTO papers (
+                    paper_uid, parse_status, enrich_status, summary_status,
+                    qa_status, graph_status, citation_status, created_at, updated_at
+                )
+                VALUES (?, 'pending', 'pending', 'pending', 'pending', 'pending', 'pending', ?, ?)
+                """,
+                ("paper-arxiv-override", now, now),
+            ).lastrowid
+            conn.commit()
+
+        pubmed_calls: list[str] = []
+        monkeypatch.setattr(
+            "paperlab.enrich.biomed_pre_enrich.read_pdf_head_text",
+            lambda _path, max_pages=2: "Scaling Laws for Neural Networks\narXiv:2501.99999 [cs.LG]",
+        )
+        monkeypatch.setattr(
+            "paperlab.enrich.pubmed_client.resolve_by_doi",
+            lambda *args, **kwargs: pubmed_calls.append("doi") or None,
+        )
+        monkeypatch.setattr(
+            "paperlab.enrich.pubmed_client.resolve_by_title",
+            lambda *args, **kwargs: pubmed_calls.append("title") or None,
+        )
+        monkeypatch.setattr(
+            "paperlab.parsing.pipeline.parse_arxiv_paper",
+            lambda arxiv_id, token=None: _sample_paper(source="deepxiv", arxiv_id=arxiv_id),
+        )
+
+        parse_and_persist(project_root, paper_row_id, "arxiv_cs.pdf", force_pubmed_arxiv=True)
+
+        assert pubmed_calls == ["title"]
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_parse_and_persist_runs_pubmed_for_biomedical_arxiv_cue(monkeypatch) -> None:
+    project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    project_root.mkdir(parents=True, exist_ok=True)
+    _write_project_files(project_root)
+
+    try:
+        from paperlab.cli.init_cmd import init_project
+        from paperlab.parsing.pipeline import parse_and_persist
+
+        db_path = init_project(project_root)
+        now = "2026-04-10T00:00:00+00:00"
+        with sqlite3.connect(db_path) as conn:
+            paper_row_id = conn.execute(
+                """
+                INSERT INTO papers (
+                    paper_uid, parse_status, enrich_status, summary_status,
+                    qa_status, graph_status, citation_status, created_at, updated_at
+                )
+                VALUES (?, 'pending', 'pending', 'pending', 'pending', 'pending', 'pending', ?, ?)
+                """,
+                ("paper-arxiv-qbio", now, now),
+            ).lastrowid
+            conn.commit()
+
+        pubmed_calls: list[str] = []
+        monkeypatch.setattr(
+            "paperlab.enrich.biomed_pre_enrich.read_pdf_head_text",
+            lambda _path, max_pages=2: "Protein Folding with Graph Models\narXiv:2501.55555 [q-bio.BM]",
+        )
+        monkeypatch.setattr(
+            "paperlab.enrich.pubmed_client.resolve_by_title",
+            lambda title, api_key="": pubmed_calls.append(title) or None,
+        )
+        monkeypatch.setattr(
+            "paperlab.parsing.pipeline.parse_arxiv_paper",
+            lambda arxiv_id, token=None: _sample_paper(source="deepxiv", arxiv_id=arxiv_id),
+        )
+
+        parse_and_persist(project_root, paper_row_id, "arxiv_qbio.pdf")
+
+        assert pubmed_calls == ["Protein Folding with Graph Models"]
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
