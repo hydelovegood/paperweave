@@ -119,7 +119,7 @@ def load_settings(
     if export_data is None:
         export_data = {}
     elif not isinstance(export_data, dict):
-        raise ValueError("Config section 'export' must be a mapping")
+        raise ValueError(f"Config section 'export' must be a mapping: {config_file}")
 
     return PaperLabSettings(
         root_dir=root,

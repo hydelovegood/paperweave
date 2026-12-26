@@ -136,6 +136,81 @@ def test_load_settings_defaults_export_paths_when_export_section_omitted():
         assert settings.export.qa_file == Path("custom/exports/QA.md")
 
 
+def test_load_settings_defaults_export_when_omitted():
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        _write_project_files(root)
+        (root / "configs" / "app.yaml").write_text(
+            "\n".join(
+                [
+                    "database:",
+                    "  path: db/papers.db",
+                    "",
+                    "paths:",
+                    "  parsed_dir: data/parsed",
+                    "  cache_dir: data/cache",
+                    "  export_dir: data/exports",
+                    "  logs_dir: data/logs",
+                    "",
+                    "llm:",
+                    "  summary_model: gpt-5.4",
+                    "  qa_model: gpt-5.4",
+                    "  lang: zh",
+                    "  max_retries: 2",
+                    "",
+                    "citations:",
+                    "  default_year_start: 2024",
+                    "  default_year_end: 2026",
+                    "  default_max_results: 30",
+                    "  download_oa_only: true",
+                ]
+            ),
+            encoding="utf-8",
+        )
+
+        settings = load_settings(root)
+
+        assert settings.export.summary_file == Path("data/exports/summary.md")
+        assert settings.export.qa_file == Path("data/exports/QA.md")
+
+
+def test_load_settings_defaults_missing_export_subkeys():
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        _write_project_files(root)
+        (root / "configs" / "app.yaml").write_text(
+            "\n".join(
+                [
+                    "database:",
+                    "  path: db/papers.db",
+                    "paths:",
+                    "  parsed_dir: data/parsed",
+                    "  cache_dir: data/cache",
+                    "  export_dir: data/exports",
+                    "  logs_dir: data/logs",
+                    "llm:",
+                    "  summary_model: gpt-5.4",
+                    "  qa_model: gpt-5.4",
+                    "  lang: zh",
+                    "  max_retries: 2",
+                    "citations:",
+                    "  default_year_start: 2024",
+                    "  default_year_end: 2026",
+                    "  default_max_results: 30",
+                    "  download_oa_only: true",
+                    "export:",
+                    "  summary_file: custom/summary.md",
+                ]
+            ),
+            encoding="utf-8",
+        )
+
+        settings = load_settings(root)
+
+        assert settings.export.summary_file == Path("custom/summary.md")
+        assert settings.export.qa_file == Path("data/exports/QA.md")
+
+
 def test_load_settings_accepts_readme_yaml_with_and_without_export():
     import re
 
