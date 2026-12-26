@@ -11,6 +11,8 @@ import yaml
 
 DEFAULT_CONFIG_RELATIVE_PATH = Path("configs/app.yaml")
 DEFAULT_ENV_RELATIVE_PATH = Path(".env")
+DEFAULT_LLM_BASE_URL = "https://api.openai.com/v1"
+SUPPORTED_LANGS = ("zh", "en")
 REQUIRED_PROMPT_FILES = (
     "summary_system_v1.txt",
     "summary_user_v1.txt",
@@ -128,12 +130,12 @@ def load_settings(
             logs_dir=_as_path(config_data["paths"]["logs_dir"]),
         ),
         llm=LLMSettings(
-            base_url=str(config_data["llm"].get("base_url", "https://open.bigmodel.cn/api/coding/paas/v4")),
+            base_url=str(config_data["llm"].get("base_url") or DEFAULT_LLM_BASE_URL),
             summary_model=str(config_data["llm"]["summary_model"]),
             qa_model=str(config_data["llm"]["qa_model"]),
-            lang=str(config_data["llm"]["lang"]),
+            lang=normalize_lang(config_data["llm"].get("lang")),
             max_retries=_as_int(config_data["llm"]["max_retries"]),
-            research_context=str(config_data["llm"].get("research_context", "")),
+            research_context=_as_optional_str(config_data["llm"].get("research_context")),
         ),
         citations=CitationSettings(
             default_year_start=_as_int(config_data["citations"]["default_year_start"]),
@@ -292,6 +294,25 @@ def _as_bool(value: Any) -> bool:
         if lowered in {"false", "no", "0", "off"}:
             return False
     raise ValueError(f"Expected boolean value, got {value!r}")
+
+
+def normalize_lang(value: Any) -> str:
+    if not isinstance(value, str):
+        raise ValueError(
+            f"Unsupported llm.lang value: {value!r}. Supported languages: {', '.join(SUPPORTED_LANGS)}"
+        )
+    normalized = value.strip().lower()
+    if normalized not in SUPPORTED_LANGS:
+        raise ValueError(
+            f"Unsupported llm.lang value: {value!r}. Supported languages: {', '.join(SUPPORTED_LANGS)}"
+        )
+    return normalized
+
+
+def _as_optional_str(value: Any) -> str:
+    if value is None:
+        return ""
+    return str(value).strip()
 
 
 def _as_int(value: Any) -> int:

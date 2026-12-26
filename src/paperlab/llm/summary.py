@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
-from paperlab.config import load_settings, read_prompt_file, validate_prompt_path
+from paperlab.config import load_settings, normalize_lang, read_prompt_file, validate_prompt_path
 from paperlab.llm.client import call_llm, extract_json_object
-from paperlab.llm.task_common import infer_prompt_version, write_llm_log
+from paperlab.llm.task_common import append_language_directive, infer_prompt_version, write_llm_log
 from paperlab.storage.db import db_connection
 from paperlab.storage.status import compute_summary_input_hash
 from paperlab.storage.task_runs import is_task_completed, record_task_run
@@ -65,7 +66,8 @@ def summarize_paper(project_root: Path | str, paper_id: int) -> dict:
         user_prompt_path = validate_prompt_path(root, settings.prompts.summary_user)
 
     system_prompt = read_prompt_file(root, system_prompt_path)
-    system_prompt = system_prompt.replace("{research_context}", settings.llm.research_context)
+    system_prompt = _apply_research_context(system_prompt, settings.llm.research_context)
+    system_prompt = append_language_directive(system_prompt, settings.llm.lang)
 
     user_template = read_prompt_file(root, user_prompt_path)
     sections_text = "\n\n".join(
@@ -102,7 +104,7 @@ def summarize_paper(project_root: Path | str, paper_id: int) -> dict:
         _validate_summary(summary)
 
         summary_json = json.dumps(summary, ensure_ascii=False)
-        summary_md = _build_summary_md(paper.get("title", ""), summary)
+        summary_md = _build_summary_md(paper.get("title", ""), summary, lang=settings.llm.lang)
         evidence_json = json.dumps(summary.get("evidence", []), ensure_ascii=False)
 
         ended_at = datetime.now(timezone.utc).isoformat()
@@ -192,27 +194,85 @@ def _validate_summary(data: dict) -> None:
         raise ValueError(f"Summary missing required fields: {', '.join(missing)}")
 
 
-def _build_summary_md(title: str, summary: dict) -> str:
+SUMMARY_HEADINGS: dict[str, dict[str, str]] = {
+    "zh": {
+        "problem": "核心问题",
+        "main_contributions": "主要贡献",
+        "core_innovations": "核心创新",
+        "method_summary": "方法概述",
+        "experiment_summary": "实验概述",
+        "limitations": "局限性",
+        "key_takeaways": "关键结论",
+        "relation_to_user_research": "与研究方向的关系",
+        "evidence": "证据",
+        "study_question": "研究问题",
+        "study_design": "研究设计",
+        "participants": "受试者",
+        "intervention": "干预措施",
+        "comparator": "对照",
+        "primary_outcome": "主要终点",
+        "main_findings": "主要发现",
+        "limitations_bias": "局限与偏倚",
+        "clinical_relevance": "临床意义",
+        "evidence_anchors": "证据锚点",
+    },
+    "en": {
+        "problem": "Core Problem",
+        "main_contributions": "Main Contributions",
+        "core_innovations": "Core Innovations",
+        "method_summary": "Method Summary",
+        "experiment_summary": "Experiment Summary",
+        "limitations": "Limitations",
+        "key_takeaways": "Key Takeaways",
+        "relation_to_user_research": "Relation to Research Context",
+        "evidence": "Evidence",
+        "study_question": "Study Question",
+        "study_design": "Study Design",
+        "participants": "Participants",
+        "intervention": "Intervention",
+        "comparator": "Comparator",
+        "primary_outcome": "Primary Outcome",
+        "main_findings": "Main Findings",
+        "limitations_bias": "Limitations and Bias",
+        "clinical_relevance": "Clinical Relevance",
+        "evidence_anchors": "Evidence Anchors",
+    },
+}
+
+
+def _apply_research_context(system_prompt: str, research_context: str) -> str:
+    cleaned = research_context.strip()
+    if cleaned:
+        return system_prompt.replace("{research_context}", cleaned)
+    if "{research_context}" not in system_prompt:
+        return system_prompt
+    lines = [line for line in system_prompt.splitlines() if "{research_context}" not in line]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+
+def _build_summary_md(title: str, summary: dict, lang: str = "zh") -> str:
+    headings = SUMMARY_HEADINGS[normalize_lang(lang)]
+
     if any(field in summary for field in REQUIRED_BIOMED_SUMMARY_FIELDS):
         lines = [f"# {title}", ""]
-        for heading, key in [
-            ("研究问题", "study_question"),
-            ("研究设计", "study_design"),
-            ("受试者", "participants"),
-            ("干预措施", "intervention"),
-            ("对照", "comparator"),
-            ("主要终点", "primary_outcome"),
-            ("主要发现", "main_findings"),
-            ("局限与偏倚", "limitations_bias"),
-            ("临床意义", "clinical_relevance"),
-        ]:
-            lines.append(f"## {heading}")
+        for key in (
+            "study_question",
+            "study_design",
+            "participants",
+            "intervention",
+            "comparator",
+            "primary_outcome",
+            "main_findings",
+            "limitations_bias",
+            "clinical_relevance",
+        ):
+            lines.append(f"## {headings[key]}")
             lines.append(str(summary.get(key, "")))
             lines.append("")
 
         anchors = summary.get("evidence_anchors", [])
         if anchors:
-            lines.append("## 证据锚点")
+            lines.append(f"## {headings['evidence_anchors']}")
             for anchor in anchors:
                 lines.append(f"- **{anchor.get('claim', '')}**: {anchor.get('quote', '')}")
             lines.append("")
@@ -221,37 +281,31 @@ def _build_summary_md(title: str, summary: dict) -> str:
 
     lines = [f"# {title}", ""]
 
-    lines.append("## 核心问题")
+    lines.append(f"## {headings['problem']}")
     lines.append(summary.get("problem", ""))
     lines.append("")
 
-    for heading, key in [
-        ("主要贡献", "main_contributions"),
-        ("核心创新", "core_innovations"),
-    ]:
-        lines.append(f"## {heading}")
+    for key in ("main_contributions", "core_innovations"):
+        lines.append(f"## {headings[key]}")
         for item in summary.get(key, []):
             lines.append(f"- {item}")
         lines.append("")
 
-    lines.append("## 方法概述")
+    lines.append(f"## {headings['method_summary']}")
     lines.append(summary.get("method_summary", ""))
     lines.append("")
 
-    lines.append("## 实验概述")
+    lines.append(f"## {headings['experiment_summary']}")
     lines.append(summary.get("experiment_summary", ""))
     lines.append("")
 
-    for heading, key in [
-        ("局限性", "limitations"),
-        ("关键结论", "key_takeaways"),
-    ]:
-        lines.append(f"## {heading}")
+    for key in ("limitations", "key_takeaways"):
+        lines.append(f"## {headings[key]}")
         for item in summary.get(key, []):
             lines.append(f"- {item}")
-    lines.append("")
+        lines.append("")
 
-    lines.append("## 与研究方向的关系")
+    lines.append(f"## {headings['relation_to_user_research']}")
     relation = summary.get("relation_to_user_research", "")
     if isinstance(relation, dict):
         relation_summary = relation.get("summary", "")
@@ -266,7 +320,7 @@ def _build_summary_md(title: str, summary: dict) -> str:
 
     evidence = summary.get("evidence", [])
     if evidence:
-        lines.append("## 证据")
+        lines.append(f"## {headings['evidence']}")
         for e in evidence:
             lines.append(f"- **{e.get('claim', '')}**: {e.get('quote', '')}")
         lines.append("")

@@ -101,6 +101,48 @@ def test_missing_prompt_path_raises_clear_error():
             load_settings(root)
 
 
+@pytest.mark.parametrize(
+    ("raw_lang", "expected"),
+    [
+        ("zh", "zh"),
+        ("ZH", "zh"),
+        ("  Zh ", "zh"),
+        ("en", "en"),
+        ("EN", "en"),
+        (" En ", "en"),
+    ],
+)
+def test_load_settings_normalizes_supported_lang(raw_lang, expected):
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        _write_project_files(root)
+        config_path = root / "configs" / "app.yaml"
+        config_path.write_text(
+            config_path.read_text(encoding="utf-8").replace("lang: zh", f'lang: "{raw_lang}"'),
+            encoding="utf-8",
+        )
+
+        settings = load_settings(root)
+        assert settings.llm.lang == expected
+        assert settings.llm.base_url == "https://api.openai.com/v1"
+        assert settings.llm.research_context == ""
+
+
+@pytest.mark.parametrize("bad_lang", ["fr", "ja", "", "english"])
+def test_load_settings_rejects_unsupported_lang(bad_lang):
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        _write_project_files(root)
+        config_path = root / "configs" / "app.yaml"
+        config_path.write_text(
+            config_path.read_text(encoding="utf-8").replace("lang: zh", f'lang: "{bad_lang}"'),
+            encoding="utf-8",
+        )
+
+        with pytest.raises(ValueError, match="zh, en"):
+            load_settings(root)
+
+
 def test_load_settings_defaults_export_when_omitted():
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)

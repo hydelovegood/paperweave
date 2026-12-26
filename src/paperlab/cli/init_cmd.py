@@ -15,12 +15,17 @@ paths:
   logs_dir: data/logs
 
 llm:
-  base_url: https://open.bigmodel.cn/api/coding/paas/v4
-  summary_model: glm-5.1
-  qa_model: glm-5.1
+  # OpenAI-compatible API base URL (e.g. OpenAI, OpenRouter, DeepSeek, local Ollama)
+  base_url: https://api.openai.com/v1
+  # Model used for structured paper summaries
+  summary_model: gpt-4o-mini
+  # Model used for deep Q&A generation
+  qa_model: gpt-4o-mini
+  # Output language for LLM prompts and Markdown exports (supported: zh, en)
   lang: zh
   max_retries: 2
-  research_context: "多智能体强化学习 (multi-agent reinforcement learning)"
+  # Optional: describe your research focus to tailor summary relevance
+  research_context: ""
 
 citations:
   default_year_start: 2024
@@ -33,10 +38,19 @@ export:
   qa_file: data/exports/QA.md
 """
 
-DEFAULT_ENV_EXAMPLE = """DEEPXIV_TOKEN=
+DEFAULT_ENV_EXAMPLE = """# Required: API key for your OpenAI-compatible LLM provider (used by summarize, qa, run, doctor --check-llm)
 OPENAI_API_KEY=
+
+# Optional: DeepXiv token for enhanced arXiv paper parsing
+DEEPXIV_TOKEN=
+
+# Optional: Semantic Scholar API key for higher citation/metadata lookup rate limits
 SEMANTIC_SCHOLAR_API_KEY=
+
+# Optional: Contact email for Unpaywall open-access PDF link discovery
 UNPAYWALL_EMAIL=
+
+# Optional: NCBI API key for higher PubMed/PMC E-utilities rate limits
 NCBI_API_KEY=
 """
 
@@ -96,7 +110,7 @@ DEFAULT_PROMPTS = {
 """,
     "summary_biomed_v1.txt": """你是一名严谨的医学文献分析专家。请对给定论文进行深度分析，生成结构化摘要。
 
-请严格站在医学研究者/临床审稿人的视角总结论文，不要把论文扩展到与原文无关的研究方向，不要引入人工智能、强化学习、多智能体系统等跨领域联想，除非论文原文明确定义或讨论了这些内容。
+请严格站在医学研究者/临床审稿人的视角总结论文，紧扣论文原文内容，不要扩展到原文未讨论的跨领域联想。
 
 你必须输出合法的JSON对象，包含以下字段：
 

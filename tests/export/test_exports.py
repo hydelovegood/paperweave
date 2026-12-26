@@ -580,3 +580,73 @@ def test_export_qa_labels_biomedical_types():
         assert "面试深入" in content
     finally:
         shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_export_qa_zh_has_consistent_chinese_labels_and_fallback_title():
+    project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    project_root.mkdir(parents=True, exist_ok=True)
+    _write_project_files(project_root)
+
+    try:
+        from paperlab.cli.init_cmd import init_project
+        db_path = init_project(project_root)
+
+        paper_id = _insert_paper_with_qa(db_path, "", [
+            {"type": "reviewer", "question": "为什么选择该方法？", "answer": "因为效果更好。", "category": "方法论", "depth_level": 3, "answer_mode": "explicit"},
+            {"type": "author_defense", "question": "如何回应局限性？", "answer": "未来工作会改进。", "category": "局限性", "depth_level": 2, "answer_mode": "inferred"},
+        ])
+
+        output_path = project_root / "data" / "exports" / "QA.md"
+        export_qa(db_path, output_path, lang="zh")
+        content = output_path.read_text(encoding="utf-8")
+
+        assert f"# 论文 {paper_id}" in content
+        assert "## 审稿人视角" in content
+        assert "## 作者答辩" in content
+        assert "### 问题：为什么选择该方法？ [方法论, 深度: 3, 显式]" in content
+        assert "### 问题：如何回应局限性？ [局限性, 深度: 2, 推理]" in content
+        assert f"Paper {paper_id}" not in content
+        assert "### Q:" not in content
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_export_qa_en_has_consistent_english_labels_and_cmd_passes_lang():
+    project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    project_root.mkdir(parents=True, exist_ok=True)
+    _write_project_files(project_root)
+    config_path = project_root / "configs" / "app.yaml"
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8").replace("lang: zh", "lang: en"),
+        encoding="utf-8",
+    )
+
+    try:
+        from paperlab.cli.init_cmd import init_project
+        db_path = init_project(project_root)
+
+        paper_id = _insert_paper_with_qa(db_path, "", [
+            {"type": "reviewer", "question": "Why this method?", "answer": "It scales better.", "category": "Methodology", "depth_level": 3, "answer_mode": "explicit"},
+            {"type": "interview", "question": "Explain the core mechanism.", "answer": "It uses attention.", "category": "Mechanism", "depth_level": 2, "answer_mode": "inferred"},
+            {"type": "author_defense", "question": "How do you address limitations?", "answer": "Planned for future work.", "category": "Limitations", "depth_level": 2, "answer_mode": "inferred"},
+            {"type": "methodological", "question": "How is bias controlled?", "answer": "Stratified randomization.", "category": "Bias", "depth_level": 3, "answer_mode": "explicit"},
+            {"type": "clinical", "question": "Who benefits?", "answer": "High-risk patients.", "category": "Clinical", "depth_level": 2, "answer_mode": "explicit"},
+        ])
+
+        assert export_qa_cmd(project_root) == 1
+        output_path = project_root / "data" / "exports" / "QA.md"
+        content = output_path.read_text(encoding="utf-8")
+
+        assert f"# Paper {paper_id}" in content
+        assert "## Reviewer Perspective" in content
+        assert "## Interview Deep Dive" in content
+        assert "## Author Defense" in content
+        assert "## Methodological Review" in content
+        assert "## Clinical Applicability" in content
+        assert "### Q: Why this method? [Methodology, Depth: 3, Explicit]" in content
+        assert "### Q: Explain the core mechanism. [Mechanism, Depth: 2, Inferred]" in content
+        for zh_str in ("审稿人视角", "面试深入", "作者答辩", "方法学审查", "临床适用性", "深度", "显式", "推理", "论文 ", "问题："):
+            assert zh_str not in content
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+

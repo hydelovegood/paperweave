@@ -1,4 +1,5 @@
 from paperlab.config.settings import (
+    SUPPORTED_LANGS,
     CitationSettings,
     DatabaseSettings,
     ExportSettings,
@@ -8,6 +9,7 @@ from paperlab.config.settings import (
     PromptSettings,
     SecretSettings,
     load_settings,
+    normalize_lang,
     read_prompt_file,
     validate_prompt_path,
 )
@@ -20,8 +22,10 @@ __all__ = [
     "PaperLabSettings",
     "PathsSettings",
     "PromptSettings",
+    "SUPPORTED_LANGS",
     "SecretSettings",
     "load_settings",
+    "normalize_lang",
     "read_prompt_file",
     "validate_prompt_path",
 ]

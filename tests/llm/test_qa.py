@@ -361,6 +361,106 @@ def test_generate_qa_cached_result_keeps_evidence_shape(monkeypatch):
         shutil.rmtree(project_root, ignore_errors=True)
 
 
+def test_generate_qa_injects_lang_directive_and_produces_distinct_hashes(monkeypatch):
+    project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    project_root.mkdir(parents=True, exist_ok=True)
+    _write_project_files(project_root)
+
+    try:
+        from paperlab.cli.init_cmd import init_project
+        db_path = init_project(project_root)
+
+        now = "2026-04-10T00:00:00+00:00"
+        with sqlite3.connect(db_path) as conn:
+            cursor = conn.execute(
+                "INSERT INTO papers (paper_uid, parse_status, qa_status, enrich_status, summary_status, graph_status, created_at, updated_at) "
+                "VALUES ('p-qa-lang', 'done', 'pending', 'pending', 'pending', 'pending', ?, ?)",
+                (now, now),
+            )
+            paper_id = cursor.lastrowid
+            conn.commit()
+
+        _setup_parsed_paper(project_root, paper_id)
+        prompts_seen: list[str] = []
+
+        def fake_call_llm(**kwargs):
+            prompts_seen.append(kwargs["system_prompt"])
+            return json.dumps(_sample_qa_items())
+
+        monkeypatch.setattr("paperlab.llm.qa.call_llm", fake_call_llm)
+
+        generate_qa(project_root, paper_id)
+        config_path = project_root / "configs" / "app.yaml"
+        config_path.write_text(
+            config_path.read_text(encoding="utf-8").replace("lang: zh", "lang: en"),
+            encoding="utf-8",
+        )
+        generate_qa(project_root, paper_id)
+
+        assert len(prompts_seen) == 2
+        assert "简体中文（zh）" in prompts_seen[0]
+        assert "English (en)" in prompts_seen[1]
+
+        with sqlite3.connect(db_path) as conn:
+            hashes = [
+                row[0]
+                for row in conn.execute(
+                    "SELECT input_hash FROM task_runs WHERE task_name = 'qa' AND target_id = ? ORDER BY id",
+                    (str(paper_id),),
+                ).fetchall()
+            ]
+        assert len(hashes) == 2
+        assert hashes[0] != hashes[1]
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_generate_qa_rejects_invalid_lang_before_llm_call(monkeypatch):
+    project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    project_root.mkdir(parents=True, exist_ok=True)
+    _write_project_files(project_root)
+
+    try:
+        from paperlab.cli.init_cmd import init_project
+        db_path = init_project(project_root)
+
+        now = "2026-04-10T00:00:00+00:00"
+        with sqlite3.connect(db_path) as conn:
+            cursor = conn.execute(
+                "INSERT INTO papers (paper_uid, parse_status, qa_status, enrich_status, summary_status, graph_status, created_at, updated_at) "
+                "VALUES ('p-qa-bad-lang', 'done', 'pending', 'pending', 'pending', 'pending', ?, ?)",
+                (now, now),
+            )
+            paper_id = cursor.lastrowid
+            conn.commit()
+
+        _setup_parsed_paper(project_root, paper_id)
+        config_path = project_root / "configs" / "app.yaml"
+        config_path.write_text(
+            config_path.read_text(encoding="utf-8").replace("lang: zh", "lang: de"),
+            encoding="utf-8",
+        )
+
+        called = False
+
+        def fake_call_llm(**kwargs):
+            nonlocal called
+            called = True
+            return json.dumps(_sample_qa_items())
+
+        monkeypatch.setattr("paperlab.llm.qa.call_llm", fake_call_llm)
+
+        with pytest.raises(ValueError, match="zh, en"):
+            generate_qa(project_root, paper_id)
+
+        assert called is False
+        with sqlite3.connect(db_path) as conn:
+            run_count = conn.execute("SELECT COUNT(*) FROM task_runs").fetchone()[0]
+        assert run_count == 0
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
 def test_generate_qa_rejects_symlinked_standard_prompt_without_calling_llm(tmp_path, monkeypatch):
     from paperlab.cli.init_cmd import init_project
 
@@ -488,5 +588,5 @@ def test_generate_qa_uses_valid_regular_biomed_prompts(tmp_path, monkeypatch):
     result = generate_qa(project_root, paper_id)
     assert len(result) == 1
     assert result[0]["type"] == "clinical"
-    assert captured["system_prompt"] == "biomed qa system"
+    assert captured["system_prompt"].startswith("biomed qa system")
     assert "biomed qa user" in captured["user_prompt"]

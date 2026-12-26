@@ -445,6 +445,190 @@ def test_build_summary_md_supports_biomedical_schema():
     assert "BP reduction" in md
 
 
+def test_build_summary_md_localizes_general_and_biomed_headings_for_en():
+    md_general = _build_summary_md("Test Paper", _sample_summary(), lang="en")
+    assert "# Test Paper" in md_general
+    assert "## Core Problem" in md_general
+    assert "## Main Contributions" in md_general
+    assert "## Core Innovations" in md_general
+    assert "## Method Summary" in md_general
+    assert "## Experiment Summary" in md_general
+    assert "## Limitations" in md_general
+    assert "## Key Takeaways" in md_general
+    assert "## Relation to Research Context" in md_general
+    assert "## Evidence" in md_general
+    for zh_heading in ("核心问题", "主要贡献", "核心创新", "方法概述", "实验概述", "局限性", "关键结论", "与研究方向的关系", "证据"):
+        assert zh_heading not in md_general
+
+    biomed_summary = {
+        "study_question": "Does treatment X reduce blood pressure?",
+        "study_design": "Randomized controlled trial",
+        "participants": "120 adults",
+        "intervention": "Treatment X",
+        "comparator": "Placebo",
+        "primary_outcome": "Systolic blood pressure at 12 weeks",
+        "main_findings": "Treatment X lowered blood pressure by 8 mmHg.",
+        "limitations_bias": "Single-center study",
+        "clinical_relevance": "Useful for moderate hypertension",
+        "evidence_anchors": [{"claim": "BP reduction", "quote": "Results paragraph 2"}],
+    }
+    md_biomed = _build_summary_md("Bio Paper", biomed_summary, lang="EN")
+    assert "## Study Question" in md_biomed
+    assert "## Study Design" in md_biomed
+    assert "## Participants" in md_biomed
+    assert "## Intervention" in md_biomed
+    assert "## Comparator" in md_biomed
+    assert "## Primary Outcome" in md_biomed
+    assert "## Main Findings" in md_biomed
+    assert "## Limitations and Bias" in md_biomed
+    assert "## Clinical Relevance" in md_biomed
+    assert "## Evidence Anchors" in md_biomed
+    for zh_heading in ("研究问题", "研究设计", "受试者", "干预措施", "对照", "主要终点", "主要发现", "局限与偏倚", "临床意义", "证据锚点"):
+        assert zh_heading not in md_biomed
+
+
+def test_summarize_paper_injects_lang_directive_and_produces_distinct_hashes(monkeypatch):
+    project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    project_root.mkdir(parents=True, exist_ok=True)
+    _write_project_files(project_root)
+
+    try:
+        from paperlab.cli.init_cmd import init_project
+        db_path = init_project(project_root)
+
+        now = "2026-04-10T00:00:00+00:00"
+        with sqlite3.connect(db_path) as conn:
+            cursor = conn.execute(
+                "INSERT INTO papers (paper_uid, parse_status, summary_status, enrich_status, qa_status, graph_status, citation_status, created_at, updated_at) "
+                "VALUES ('p-lang', 'done', 'pending', 'pending', 'pending', 'pending', 'pending', ?, ?)",
+                (now, now),
+            )
+            paper_id = cursor.lastrowid
+            conn.commit()
+
+        _setup_parsed_paper(project_root, paper_id)
+        prompts_seen: list[str] = []
+
+        def fake_call_llm(**kwargs):
+            prompts_seen.append(kwargs["system_prompt"])
+            return json.dumps(_sample_summary())
+
+        monkeypatch.setattr("paperlab.llm.summary.call_llm", fake_call_llm)
+
+        summarize_paper(project_root, paper_id)
+        config_path = project_root / "configs" / "app.yaml"
+        config_path.write_text(
+            config_path.read_text(encoding="utf-8").replace("lang: zh", "lang: en"),
+            encoding="utf-8",
+        )
+        summarize_paper(project_root, paper_id)
+
+        assert len(prompts_seen) == 2
+        assert "简体中文（zh）" in prompts_seen[0]
+        assert "English (en)" in prompts_seen[1]
+
+        with sqlite3.connect(db_path) as conn:
+            hashes = [
+                row[0]
+                for row in conn.execute(
+                    "SELECT input_hash FROM task_runs WHERE task_name = 'summary' AND target_id = ? ORDER BY id",
+                    (str(paper_id),),
+                ).fetchall()
+            ]
+            latest_md = conn.execute(
+                "SELECT summary_md FROM summaries WHERE paper_id = ? ORDER BY id DESC LIMIT 1",
+                (paper_id,),
+            ).fetchone()[0]
+
+        assert len(hashes) == 2
+        assert hashes[0] != hashes[1]
+        assert "## Core Problem" in latest_md
+        assert "## 核心问题" not in latest_md
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_summarize_paper_rejects_invalid_lang_before_llm_call(monkeypatch):
+    project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    project_root.mkdir(parents=True, exist_ok=True)
+    _write_project_files(project_root)
+
+    try:
+        from paperlab.cli.init_cmd import init_project
+        db_path = init_project(project_root)
+
+        now = "2026-04-10T00:00:00+00:00"
+        with sqlite3.connect(db_path) as conn:
+            cursor = conn.execute(
+                "INSERT INTO papers (paper_uid, parse_status, summary_status, enrich_status, qa_status, graph_status, citation_status, created_at, updated_at) "
+                "VALUES ('p-bad-lang', 'done', 'pending', 'pending', 'pending', 'pending', 'pending', ?, ?)",
+                (now, now),
+            )
+            paper_id = cursor.lastrowid
+            conn.commit()
+
+        _setup_parsed_paper(project_root, paper_id)
+        config_path = project_root / "configs" / "app.yaml"
+        config_path.write_text(
+            config_path.read_text(encoding="utf-8").replace("lang: zh", "lang: fr"),
+            encoding="utf-8",
+        )
+
+        called = False
+
+        def fake_call_llm(**kwargs):
+            nonlocal called
+            called = True
+            return json.dumps(_sample_summary())
+
+        monkeypatch.setattr("paperlab.llm.summary.call_llm", fake_call_llm)
+
+        with pytest.raises(ValueError, match="zh, en"):
+            summarize_paper(project_root, paper_id)
+
+        assert called is False
+        with sqlite3.connect(db_path) as conn:
+            run_count = conn.execute("SELECT COUNT(*) FROM task_runs").fetchone()[0]
+        assert run_count == 0
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_summarize_paper_handles_empty_research_context_cleanly(monkeypatch):
+    project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    project_root.mkdir(parents=True, exist_ok=True)
+
+    try:
+        from paperlab.cli.init_cmd import init_project
+        db_path = init_project(project_root)
+
+        now = "2026-04-10T00:00:00+00:00"
+        with sqlite3.connect(db_path) as conn:
+            cursor = conn.execute(
+                "INSERT INTO papers (paper_uid, parse_status, summary_status, enrich_status, qa_status, graph_status, citation_status, created_at, updated_at) "
+                "VALUES ('p-empty-ctx', 'done', 'pending', 'pending', 'pending', 'pending', 'pending', ?, ?)",
+                (now, now),
+            )
+            paper_id = cursor.lastrowid
+            conn.commit()
+
+        _setup_parsed_paper(project_root, paper_id)
+        captured: dict[str, str] = {}
+
+        def fake_call_llm(**kwargs):
+            captured["system_prompt"] = kwargs["system_prompt"]
+            return json.dumps(_sample_summary())
+
+        monkeypatch.setattr("paperlab.llm.summary.call_llm", fake_call_llm)
+
+        summarize_paper(project_root, paper_id)
+        assert "{research_context}" not in captured["system_prompt"]
+        assert "你的研究背景是。" not in captured["system_prompt"]
+        assert "你的研究背景是" not in captured["system_prompt"]
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
 def test_summarize_paper_rejects_symlinked_standard_prompt_without_calling_llm(tmp_path, monkeypatch):
     from paperlab.cli.init_cmd import init_project
 

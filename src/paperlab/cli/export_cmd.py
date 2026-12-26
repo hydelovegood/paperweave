@@ -27,6 +27,6 @@ def export_qa_cmd(project_root: Path | str) -> int:
     db_path = (root / settings.database.path).resolve()
     output_path = root / settings.export.qa_file
 
-    count = export_qa(db_path, output_path)
+    count = export_qa(db_path, output_path, lang=settings.llm.lang)
     log.info("Exported %d paper(s) QA to %s", count, output_path)
     return count

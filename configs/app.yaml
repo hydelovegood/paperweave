@@ -8,12 +8,17 @@ paths:
   logs_dir: data/logs
 
 llm:
-  base_url: https://open.bigmodel.cn/api/coding/paas/v4
-  summary_model: glm-5.1
-  qa_model: glm-5.1
+  # OpenAI-compatible API base URL (e.g. OpenAI, OpenRouter, DeepSeek, local Ollama)
+  base_url: https://api.openai.com/v1
+  # Model used for structured paper summaries
+  summary_model: gpt-4o-mini
+  # Model used for deep Q&A generation
+  qa_model: gpt-4o-mini
+  # Output language for LLM prompts and Markdown exports (supported: zh, en)
   lang: zh
   max_retries: 2
-  research_context: "多智能体强化学习 (multi-agent reinforcement learning)"
+  # Optional: describe your research focus to tailor summary relevance
+  research_context: ""
 
 citations:
   default_year_start: 2024
