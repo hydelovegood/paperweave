@@ -99,6 +99,23 @@ def _sample_citations():
 
 # --- Paper selection test ---
 
+def _attach_file(db_path: Path, paper_id: int) -> None:
+    now = "2026-04-10T00:00:00+00:00"
+    uid = str(uuid4())
+    with sqlite3.connect(db_path) as conn:
+        cursor = conn.execute(
+            "INSERT INTO files (sha256, path, filename, size_bytes, mtime_utc, imported_at, status) "
+            "VALUES (?, ?, ?, 100, ?, ?, 'indexed')",
+            (uid, f"/tmp/{uid}.pdf", f"{uid}.pdf", now, now),
+        )
+        file_id = cursor.lastrowid
+        conn.execute(
+            "INSERT INTO paper_files (paper_id, file_id, is_primary) VALUES (?, ?, 1)",
+            (paper_id, file_id),
+        )
+        conn.commit()
+
+
 def test_select_papers_for_citations_returns_eligible():
     project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
     project_root.mkdir(parents=True, exist_ok=True)
@@ -108,15 +125,19 @@ def test_select_papers_for_citations_returns_eligible():
         from paperlab.cli.init_cmd import init_project
         db_path = init_project(project_root)
 
-        _insert_classic_paper(db_path, "Eligible")
-        _insert_classic_paper(db_path, "Already done")
+        eligible_id = _insert_classic_paper(db_path, "Eligible")
+        done_id = _insert_classic_paper(db_path, "Already done")
+        _attach_file(db_path, eligible_id)
+        _attach_file(db_path, done_id)
+        # Stub without paper_files link should be excluded even if parse_status='done'
+        _insert_classic_paper(db_path, "Unlinked Stub")
 
         with sqlite3.connect(db_path) as conn:
             conn.execute("UPDATE papers SET citation_status = 'done' WHERE canonical_title = 'Already done'")
             conn.commit()
 
         ids = select_papers_for_citations(db_path)
-        assert len(ids) == 1
+        assert ids == [eligible_id]
     finally:
         shutil.rmtree(project_root, ignore_errors=True)
 
@@ -182,6 +203,11 @@ def test_track_forward_citations_persists_edges_and_links(monkeypatch):
                 "SELECT enrich_status, citation_status, openalex_id FROM papers WHERE id = ?",
                 (paper_id,),
             ).fetchone()
+            stub_statuses = conn.execute(
+                "SELECT parse_status, enrich_status, summary_status, qa_status, graph_status, citation_status "
+                "FROM papers WHERE id IN (?, ?) ORDER BY id",
+                (citing_ids[0], citing_ids[1]),
+            ).fetchall()
 
         assert len(edges) == 2
         assert edges[0][1] == paper_id
@@ -195,6 +221,10 @@ def test_track_forward_citations_persists_edges_and_links(monkeypatch):
         assert links[1][2] == 0
 
         assert paper == ("done", "done", "https://openalex.org/W12345")
+        assert stub_statuses == [
+            ("skipped", "skipped", "skipped", "skipped", "skipped", "skipped"),
+            ("skipped", "skipped", "skipped", "skipped", "skipped", "skipped"),
+        ]
     finally:
         shutil.rmtree(project_root, ignore_errors=True)
 
@@ -717,7 +747,9 @@ def test_selection_queries_exclude_citation_stubs():
         assert summarize_cmd._select_all_parsed(db_path) == [lib_parsed]
         assert qa_cmd._select_all_parsed(db_path) == [lib_parsed]
         assert parse_cmd.select_papers_for_parse(db_path) == []
-        assert parse_cmd._select_all_with_files(db_path) == [lib_parsed]
+        assert parse_cmd._prepare_parse_batch(
+            db_path, paper_ids=None, changed=False, all_=True, force=False
+        )[0] == [lib_parsed]
     finally:
         shutil.rmtree(project_root, ignore_errors=True)
 

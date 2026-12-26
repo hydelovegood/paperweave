@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 from paperlab.enrich.http import get_json
+from paperlab.enrich.identifiers import encode_path_segment, normalize_doi
 
 _BASE = "https://api.crossref.org/works"
 
 
 def resolve_by_doi(doi: str, mailto: str = "") -> dict | None:
+    valid_doi = normalize_doi(doi)
+    if not valid_doi:
+        return None
     headers = _headers(mailto)
-    resp = get_json(f"{_BASE}/{doi}", headers=headers, timeout=30)
+    resp = get_json(f"{_BASE}/{encode_path_segment(valid_doi)}", headers=headers, timeout=30)
     if resp.status_code == 404:
         return None
     resp.raise_for_status()

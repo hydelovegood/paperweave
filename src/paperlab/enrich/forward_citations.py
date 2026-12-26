@@ -13,6 +13,7 @@ from paperlab.enrich import openalex_client as openalex
 from paperlab.enrich import pubmed_client as pubmed
 from paperlab.enrich import semanticscholar_client as s2
 from paperlab.enrich import unpaywall_client as unpaywall
+from paperlab.enrich.identifiers import normalize_doi
 from paperlab.storage.db import db_connection
 from paperlab.storage.status import compute_citations_input_hash
 from paperlab.storage.task_runs import record_task_run
@@ -103,7 +104,14 @@ def select_papers_for_citations(db_path: Path | str) -> list[int]:
     db = Path(db_path).expanduser().resolve()
     with db_connection(db) as conn:
         rows = conn.execute(
-            "SELECT id FROM papers WHERE record_origin = 'library' AND citation_status IN ('pending', 'stale', 'failed') AND parse_status = 'done' ORDER BY id"
+            """
+            SELECT id FROM papers
+            WHERE record_origin = 'library'
+              AND citation_status IN ('pending', 'stale', 'failed')
+              AND parse_status = 'done'
+              AND EXISTS (SELECT 1 FROM paper_files pf WHERE pf.paper_id = papers.id)
+            ORDER BY id
+            """
         ).fetchall()
     return [row[0] for row in rows]
 
@@ -384,16 +392,7 @@ def _create_external_link(db_path: Path, paper_id: int, citing: dict, settings) 
 
 
 def _normalize_doi(doi: str | None) -> str | None:
-    if not doi:
-        return None
-    normalized = doi.strip()
-    lowered = normalized.lower()
-    for prefix in ("https://doi.org/", "http://doi.org/", "https://dx.doi.org/", "http://dx.doi.org/", "doi:"):
-        if lowered.startswith(prefix):
-            normalized = normalized[len(prefix):]
-            lowered = normalized.lower()
-            break
-    return normalized
+    return normalize_doi(doi)
 
 
 def _safe_resolve(fn):

@@ -1,11 +1,43 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
-from paperlab.parsing.pdf_utils import extract_doi, read_pdf_head_text
+from paperlab.parsing.pdf_utils import extract_arxiv_id, extract_doi, read_pdf_head_text
 from paperlab.storage.db import db_connection
+
+_ARXIV_DOI_PREFIX = "10.48550/arxiv"
+_BIOMED_CUE_RE = re.compile(
+    r"\b(?:PMID|PMCID)\s*:?\s*\d+"
+    r"|\bPMC\d{5,}\b"
+    r"|\bq-bio(?:\.[A-Z]{2})?\b"
+    r"|\b(?:bioRxiv|medRxiv|PubMed|MEDLINE)\b"
+    r"|\b(?:Nature Medicine|Nature Genetics|Nature Biotechnology|Nature Biomedical"
+    r"|The Lancet|Lancet Oncology|New England Journal of Medicine|NEJM|JAMA|BMJ"
+    r"|PLOS Medicine|PLOS Biology|PLOS Computational Biology|Nucleic Acids Research"
+    r"|Bioinformatics|eLife|Journal of Clinical|Clinical Medicine|Biomedical)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_non_biomedical_arxiv_preprint(
+    head_text: str,
+    doi: str | None,
+    existing: dict,
+) -> bool:
+    is_arxiv = bool(extract_arxiv_id(head_text)) or (
+        bool(doi) and doi.lower().startswith(_ARXIV_DOI_PREFIX)
+    )
+    if not is_arxiv:
+        return False
+
+    existing_journal = (existing.get("journal") or "").strip()
+    if existing_journal and existing_journal.lower() != "arxiv":
+        return False
+
+    return not _BIOMED_CUE_RE.search(head_text)
 
 
 def pre_enrich_biomed_metadata(
@@ -13,18 +45,26 @@ def pre_enrich_biomed_metadata(
     paper_id: int,
     input_path: Path | str,
     ncbi_api_key: str = "",
-) -> None:
-    existing = _get_biomed_metadata(db_path, paper_id)
+    *,
+    existing_metadata: dict | None = None,
+    head_text: str | None = None,
+    force_pubmed_arxiv: bool = False,
+) -> dict:
+    existing = dict(existing_metadata) if existing_metadata is not None else _get_biomed_metadata(db_path, paper_id)
     if existing.get("pmid") or existing.get("pmcid"):
-        return
+        return existing
 
     from paperlab.enrich import pubmed_client
 
-    try:
-        head_text = read_pdf_head_text(input_path, max_pages=2)
-    except Exception:
-        return
+    if head_text is None:
+        try:
+            head_text = read_pdf_head_text(input_path, max_pages=2)
+        except Exception:
+            return existing
     doi = extract_doi(head_text)
+    if not force_pubmed_arxiv and _is_non_biomedical_arxiv_preprint(head_text, doi, existing):
+        return existing
+
     resolved = None
     try:
         if doi:
@@ -34,10 +74,10 @@ def pre_enrich_biomed_metadata(
             if title_guess:
                 resolved = pubmed_client.resolve_by_title(title_guess, api_key=ncbi_api_key)
     except Exception:
-        return
+        return existing
 
     if not resolved:
-        return
+        return existing
 
     now = datetime.now(timezone.utc).isoformat()
     with db_connection(db_path) as connection:
@@ -67,6 +107,16 @@ def pre_enrich_biomed_metadata(
             ),
         )
         connection.commit()
+
+    return {
+        "pmid": existing.get("pmid") or resolved.get("pmid"),
+        "pmcid": existing.get("pmcid") or resolved.get("pmcid"),
+        "journal": existing.get("journal") or resolved.get("journal"),
+        "mesh_terms": existing.get("mesh_terms") or resolved.get("mesh_terms"),
+        "publication_type": existing.get("publication_type") or resolved.get("publication_type"),
+        "doi": existing.get("doi") or resolved.get("doi"),
+        "title": existing.get("title") or resolved.get("title"),
+    }
 
 
 def _get_biomed_metadata(db_path: Path, paper_id: int) -> dict:
