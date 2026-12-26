@@ -173,7 +173,13 @@ def select_papers_for_summary(db_path: Path | str) -> list[int]:
     db = Path(db_path).expanduser().resolve()
     with db_connection(db) as conn:
         rows = conn.execute(
-            "SELECT id FROM papers WHERE summary_status IN ('pending', 'stale', 'failed') AND parse_status = 'done' ORDER BY id"
+            """
+            SELECT id FROM papers
+            WHERE summary_status IN ('pending', 'stale', 'failed')
+              AND parse_status = 'done'
+              AND EXISTS (SELECT 1 FROM paper_files pf WHERE pf.paper_id = papers.id)
+            ORDER BY id
+            """
         ).fetchall()
     return [row[0] for row in rows]
 
