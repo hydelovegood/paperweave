@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from paperlab.config.settings import load_settings
+from paperlab.config.settings import DEFAULT_MAX_PROMPT_CHARS, load_settings
 
 
 def _write_project_files(root: Path, *, include_prompt: bool = True) -> None:
@@ -86,10 +86,45 @@ def test_load_settings_reads_default_config_and_env(monkeypatch):
         assert settings.database.path == Path("db/papers.db")
         assert settings.paths.export_dir == Path("data/exports")
         assert settings.llm.summary_model == "gpt-5.4"
+        assert settings.llm.max_prompt_chars == DEFAULT_MAX_PROMPT_CHARS
         assert settings.secrets.deepxiv_token == "deepxiv-test-token"
         assert settings.secrets.openai_api_key == "openai-test-key"
         assert settings.secrets.semantic_scholar_api_key == "s2-test-key"
         assert settings.secrets.unpaywall_email == "test@example.com"
+
+
+def test_load_settings_reads_custom_max_prompt_chars():
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        _write_project_files(root)
+        config_path = root / "configs" / "app.yaml"
+        config_path.write_text(
+            config_path.read_text(encoding="utf-8").replace(
+                "  max_retries: 2",
+                "  max_retries: 2\n  max_prompt_chars: 45000",
+            ),
+            encoding="utf-8",
+        )
+
+        settings = load_settings(root)
+        assert settings.llm.max_prompt_chars == 45000
+
+
+def test_load_settings_rejects_non_positive_max_prompt_chars():
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        _write_project_files(root)
+        config_path = root / "configs" / "app.yaml"
+        config_path.write_text(
+            config_path.read_text(encoding="utf-8").replace(
+                "  max_retries: 2",
+                "  max_retries: 2\n  max_prompt_chars: 0",
+            ),
+            encoding="utf-8",
+        )
+
+        with pytest.raises(ValueError, match="positive integer"):
+            load_settings(root)
 
 
 def test_missing_prompt_path_raises_clear_error():
