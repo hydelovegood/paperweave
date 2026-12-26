@@ -15,6 +15,8 @@ def ingest_path(project_root: Path | str, target: Path | str, recursive: bool = 
     settings = load_settings(root, require_prompts=False)
     db_path = (root / settings.database.path).resolve()
     if not db_path.exists():
-        raise FileNotFoundError(f"Database not initialized: {db_path}. Run `paperweave init {root}` first.")
+        raise FileNotFoundError(
+            f"Database not initialized: {db_path}. Run `paperweave init --project-root {root}` first."
+        )
     scanned_files = scan_target(target, recursive=recursive, known=load_file_stat_index(db_path))
     return register_scanned_files(db_path, scanned_files)

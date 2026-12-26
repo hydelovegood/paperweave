@@ -114,9 +114,12 @@ def load_settings(
     for optional_prompt in OPTIONAL_BIOMED_PROMPT_FILES:
         _load_prompt_file(root, optional_prompt, required=False)
 
-    export_config = config_data.get("export") or {}
-    if not isinstance(export_config, dict):
-        raise ValueError(f"Config 'export' section must be a mapping: {config_file}")
+    export_dir = _as_path(config_data["paths"]["export_dir"])
+    export_data = config_data.get("export")
+    if export_data is None:
+        export_data = {}
+    elif not isinstance(export_data, dict):
+        raise ValueError(f"Config section 'export' must be a mapping: {config_file}")
 
     return PaperLabSettings(
         root_dir=root,
@@ -124,7 +127,7 @@ def load_settings(
         paths=PathsSettings(
             parsed_dir=_as_path(config_data["paths"]["parsed_dir"]),
             cache_dir=_as_path(config_data["paths"]["cache_dir"]),
-            export_dir=_as_path(config_data["paths"]["export_dir"]),
+            export_dir=export_dir,
             logs_dir=_as_path(config_data["paths"]["logs_dir"]),
         ),
         llm=LLMSettings(
@@ -142,8 +145,8 @@ def load_settings(
             download_oa_only=_as_bool(config_data["citations"]["download_oa_only"]),
         ),
         export=ExportSettings(
-            summary_file=_as_path(export_config.get("summary_file") or "data/exports/summary.md"),
-            qa_file=_as_path(export_config.get("qa_file") or "data/exports/QA.md"),
+            summary_file=_as_path(export_data.get("summary_file") or (export_dir / "summary.md")),
+            qa_file=_as_path(export_data.get("qa_file") or (export_dir / "QA.md")),
         ),
         secrets=SecretSettings(
             deepxiv_token=merged_env.get("DEEPXIV_TOKEN", ""),

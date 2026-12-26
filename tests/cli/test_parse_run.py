@@ -248,7 +248,7 @@ def test_run_path_ingests_parses_summarizes_qa_and_exports(monkeypatch) -> None:
         shutil.rmtree(project_root, ignore_errors=True)
 
 
-def test_run_path_force_reprocesses_done_papers(monkeypatch) -> None:
+def test_run_path_all_and_force_reprocesses_done_papers(monkeypatch) -> None:
     project_root = _build_project_root()
     imports = project_root / "imports"
     imports.mkdir(parents=True)
@@ -334,9 +334,9 @@ def test_parse_and_run_cli_concurrency_options() -> None:
     assert "--concurrency" in run_help.output
     assert "parse, summary, and QA" in run_help.output
 
-    bad_zero = runner.invoke(cli, ["parse", "/tmp/nonexistent", "--concurrency", "0"])
-    bad_neg = runner.invoke(cli, ["parse", "/tmp/nonexistent", "--concurrency", "-2"])
-    bad_run = runner.invoke(cli, ["run", "/tmp/nonexistent", "/tmp/pdfs", "--concurrency", "0"])
+    bad_zero = runner.invoke(cli, ["parse", "--project-root", "/tmp/nonexistent", "--concurrency", "0"])
+    bad_neg = runner.invoke(cli, ["parse", "--project-root", "/tmp/nonexistent", "--concurrency", "-2"])
+    bad_run = runner.invoke(cli, ["run", "/tmp/pdfs", "--project-root", "/tmp/nonexistent", "--concurrency", "0"])
     assert bad_zero.exit_code != 0
     assert bad_neg.exit_code != 0
     assert bad_run.exit_code != 0
@@ -712,16 +712,18 @@ def test_cli_paper_ids_accepts_comma_separated_and_repeated(
     monkeypatch.setattr(target_attr, fake_handler)
     runner = CliRunner()
 
-    comma_res = runner.invoke(cli, [*command_prefix, "/tmp/proj", "--paper-ids", "1,2,3"])
+    comma_res = runner.invoke(
+        cli, [*command_prefix, "--project-root", "/tmp/proj", "--paper-ids", "1,2,3"]
+    )
     assert comma_res.exit_code == 0, comma_res.output
 
     repeated_res = runner.invoke(
-        cli, [*command_prefix, "/tmp/proj", "--paper-ids", "1", "--paper-ids", "2"]
+        cli, [*command_prefix, "--project-root", "/tmp/proj", "--paper-ids", "1", "--paper-ids", "2"]
     )
     assert repeated_res.exit_code == 0, repeated_res.output
 
     mixed_res = runner.invoke(
-        cli, [*command_prefix, "/tmp/proj", "--paper-ids", "1, 2", "--paper-ids", "3"]
+        cli, [*command_prefix, "--project-root", "/tmp/proj", "--paper-ids", "1, 2", "--paper-ids", "3"]
     )
     assert mixed_res.exit_code == 0, mixed_res.output
 
@@ -731,7 +733,9 @@ def test_cli_paper_ids_accepts_comma_separated_and_repeated(
 @pytest.mark.parametrize("bad_value", ["abc", "1,abc,3", "1,,2", ","])
 def test_cli_paper_ids_rejects_invalid_values(bad_value: str) -> None:
     runner = CliRunner()
-    result = runner.invoke(cli, ["summarize", "/tmp/proj", "--paper-ids", bad_value])
+    result = runner.invoke(
+        cli, ["summarize", "--project-root", "/tmp/proj", "--paper-ids", bad_value]
+    )
     assert result.exit_code == 2
     assert "Invalid value for '--paper-ids'" in result.output
 
@@ -771,13 +775,17 @@ def test_cli_summarize_and_qa_fail_fast_propagate_first_worker_exception(monkeyp
 
         runner = CliRunner()
 
-        sum_result = runner.invoke(cli, ["summarize", str(project_root), "--fail-fast"])
+        sum_result = runner.invoke(
+            cli, ["summarize", "--project-root", str(project_root), "--fail-fast"]
+        )
         assert sum_result.exit_code != 0
         assert isinstance(sum_result.exception, ValueError)
         assert "summary boom" in str(sum_result.exception)
         assert len(summary_calls) == 1
 
-        qa_result = runner.invoke(cli, ["qa", str(project_root), "--fail-fast"])
+        qa_result = runner.invoke(
+            cli, ["qa", "--project-root", str(project_root), "--fail-fast"]
+        )
         assert qa_result.exit_code != 0
         assert isinstance(qa_result.exception, ValueError)
         assert "qa boom" in str(qa_result.exception)
