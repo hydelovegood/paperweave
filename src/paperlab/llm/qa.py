@@ -181,9 +181,18 @@ def select_papers_for_qa(db_path: Path | str) -> list[int]:
 
 
 def _validate_qa_items(items: list[dict], valid_types: tuple[str, ...] = QA_TYPES) -> None:
+    if not isinstance(items, list):
+        raise ValueError(f"QA items must be a list, got {type(items).__name__}")
     for i, item in enumerate(items):
+        if not isinstance(item, dict):
+            raise ValueError(f"QA item {i} must be an object, got {type(item).__name__}")
         missing = [f for f in REQUIRED_QA_FIELDS if f not in item]
         if missing:
             raise ValueError(f"QA item {i} missing required fields: {', '.join(missing)}")
-        if item["type"] not in valid_types:
+        if not isinstance(item["type"], str) or item["type"] not in valid_types:
             raise ValueError(f"QA item {i} has invalid type: {item['type']}")
+        for field in ("question", "answer"):
+            if not isinstance(item[field], str):
+                raise ValueError(
+                    f"QA item {i} field '{field}' must be a string, got {type(item[field]).__name__}"
+                )

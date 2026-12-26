@@ -580,3 +580,42 @@ def test_export_qa_labels_biomedical_types():
         assert "面试深入" in content
     finally:
         shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_export_qa_groups_interleaved_types_without_duplicate_headings():
+    project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    project_root.mkdir(parents=True, exist_ok=True)
+    _write_project_files(project_root)
+
+    try:
+        from paperlab.cli.init_cmd import init_project
+
+        db_path = init_project(project_root)
+
+        _insert_paper_with_qa(db_path, "Interleaved Paper", [
+            {"type": "interview", "question": "I1", "answer": "AI1"},
+            {"type": "reviewer", "question": "R1", "answer": "AR1"},
+            {"type": "custom_type", "question": "C1", "answer": "AC1"},
+            {"type": "interview", "question": "I2", "answer": "AI2"},
+            {"type": "reviewer", "question": "R2", "answer": "AR2"},
+            {"type": "custom_type", "question": "C2", "answer": "AC2"},
+        ])
+
+        output_path = project_root / "data" / "exports" / "QA.md"
+        count = export_qa(db_path, output_path)
+        assert count == 1
+        content = output_path.read_text(encoding="utf-8")
+
+        assert content.count("## 面试深入") == 1
+        assert content.count("## 审稿人视角") == 1
+        assert content.count("## custom_type") == 1
+
+        # First-seen type order preserved: interview -> reviewer -> custom_type
+        assert content.index("## 面试深入") < content.index("## 审稿人视角") < content.index("## custom_type")
+
+        # ID order preserved within each group
+        assert content.index("### Q: I1") < content.index("### Q: I2") < content.index("## 审稿人视角")
+        assert content.index("### Q: R1") < content.index("### Q: R2") < content.index("## custom_type")
+        assert content.index("### Q: C1") < content.index("### Q: C2")
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)

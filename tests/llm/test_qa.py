@@ -132,6 +132,30 @@ def test_validate_qa_items_raises_on_invalid_type():
         _validate_qa_items(items)
 
 
+def test_validate_qa_items_raises_on_non_list_or_non_dict_entries():
+    with pytest.raises(ValueError, match="must be a list"):
+        _validate_qa_items({"type": "reviewer"})  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match="must be an object"):
+        _validate_qa_items(["not a dict"])  # type: ignore[list-item]
+
+
+@pytest.mark.parametrize(
+    ("field", "bad_value"),
+    [
+        ("question", None),
+        ("question", 123),
+        ("answer", None),
+        ("answer", ["list"]),
+    ],
+)
+def test_validate_qa_items_raises_on_non_string_question_or_answer(field, bad_value):
+    item = _sample_qa_items()[0]
+    item[field] = bad_value
+    with pytest.raises(ValueError, match=f"field '{field}' must be a string"):
+        _validate_qa_items([item])
+
+
 # --- Paper selection test ---
 
 def _attach_file(conn: sqlite3.Connection, paper_id: int, now: str) -> None:

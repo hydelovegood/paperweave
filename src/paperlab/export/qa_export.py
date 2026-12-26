@@ -53,28 +53,30 @@ def export_qa(db_path: Path | str, output_path: Path | str) -> int:
             parts.append(f"# {title or 'Paper ' + str(paper_id)}")
             parts.append("")
 
-            current_type = ""
-            for qa_type, question, answer, category, depth, mode in items:
-                if qa_type != current_type:
-                    current_type = qa_type
-                    label = QA_TYPE_LABELS.get(qa_type, qa_type)
-                    parts.append(f"## {label}")
+            grouped: dict[str, list[tuple]] = {}
+            for row in items:
+                grouped.setdefault(row[0], []).append(row)
+
+            for qa_type, group_items in grouped.items():
+                label = QA_TYPE_LABELS.get(qa_type, qa_type)
+                parts.append(f"## {label}")
+                parts.append("")
+
+                for _, question, answer, category, depth, mode in group_items:
+                    meta = []
+                    if category:
+                        meta.append(category)
+                    if depth is not None:
+                        meta.append(f"深度: {depth}")
+                    if mode:
+                        mode_label = "显式" if mode == "explicit" else "推理"
+                        meta.append(mode_label)
+                    meta_str = f" [{', '.join(meta)}]" if meta else ""
+
+                    parts.append(f"### Q: {question}{meta_str}")
                     parts.append("")
-
-                meta = []
-                if category:
-                    meta.append(category)
-                if depth is not None:
-                    meta.append(f"深度: {depth}")
-                if mode:
-                    mode_label = "显式" if mode == "explicit" else "推理"
-                    meta.append(mode_label)
-                meta_str = f" [{', '.join(meta)}]" if meta else ""
-
-                parts.append(f"### Q: {question}{meta_str}")
-                parts.append("")
-                parts.append(answer)
-                parts.append("")
+                    parts.append(answer)
+                    parts.append("")
 
             parts.append("---")
             parts.append("")

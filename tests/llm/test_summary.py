@@ -445,6 +445,151 @@ def test_build_summary_md_supports_biomedical_schema():
     assert "BP reduction" in md
 
 
+def _sample_biomed_summary():
+    return {
+        "study_question": "Does treatment X reduce blood pressure?",
+        "study_design": "Randomized controlled trial",
+        "participants": "120 adults",
+        "intervention": "Treatment X",
+        "comparator": "Placebo",
+        "primary_outcome": "Systolic blood pressure at 12 weeks",
+        "main_findings": "Treatment X lowered blood pressure by 8 mmHg.",
+        "limitations_bias": "Single-center study",
+        "clinical_relevance": "Useful for moderate hypertension",
+        "evidence_anchors": [{"claim": "BP reduction", "quote": "Results paragraph 2"}],
+    }
+
+
+def test_validate_summary_accepts_structured_relation_and_biomed():
+    summary = _sample_summary()
+    summary["relation_to_user_research"] = {
+        "summary": "Relevant to MARL",
+        "applications": ["Credit assignment"],
+    }
+    _validate_summary(summary)
+    _validate_summary(_sample_biomed_summary())
+
+
+@pytest.mark.parametrize(
+    ("field", "bad_value"),
+    [
+        ("problem", None),
+        ("method_summary", 123),
+        ("main_contributions", "not a list"),
+        ("limitations", [None]),
+        ("key_takeaways", None),
+        ("relation_to_user_research", None),
+        ("relation_to_user_research", 42),
+        ("relation_to_user_research", {}),
+        ("relation_to_user_research", {"summary": None}),
+        ("relation_to_user_research", {"summary": "ok", "applications": "not a list"}),
+        ("evidence", "not a list"),
+        ("evidence", ["not a dict"]),
+        ("evidence", [{"claim": None, "quote": "q"}]),
+    ],
+)
+def test_validate_summary_rejects_wrong_standard_field_types(field, bad_value):
+    data = _sample_summary()
+    data[field] = bad_value
+    with pytest.raises(ValueError):
+        _validate_summary(data)
+
+
+@pytest.mark.parametrize(
+    ("field", "bad_value"),
+    [
+        ("study_question", None),
+        ("main_findings", ["list instead of str"]),
+        ("evidence_anchors", None),
+        ("evidence_anchors", ["not a dict"]),
+        ("evidence_anchors", [{"claim": "ok", "quote": 123}]),
+    ],
+)
+def test_validate_summary_rejects_wrong_biomed_field_types(field, bad_value):
+    data = _sample_biomed_summary()
+    data[field] = bad_value
+    with pytest.raises(ValueError):
+        _validate_summary(data)
+
+
+def test_build_summary_md_separates_limitations_and_key_takeaways_with_blank_line():
+    md = _build_summary_md("Test Paper", _sample_summary())
+    assert "- Scalability unclear beyond 50 agents\n\n## 关键结论\n- Scalable MARL is feasible\n\n## 与研究方向的关系" in md
+
+
+def test_build_summary_md_coerces_none_and_non_list_fields_safely():
+    summary = {
+        "problem": None,
+        "main_contributions": "Single contribution",
+        "core_innovations": None,
+        "method_summary": 42,
+        "experiment_summary": None,
+        "limitations": "Single limitation",
+        "key_takeaways": None,
+        "relation_to_user_research": {"summary": None, "applications": "App A"},
+        "evidence": [{"claim": None, "quote": "Quote 1"}],
+    }
+    md = _build_summary_md("Test Paper", summary)
+    assert "None" not in md
+    assert "- Single contribution" in md
+    assert "- S\n- i\n- n" not in md
+    assert "- Single limitation\n\n## 关键结论\n\n## 与研究方向的关系" in md
+    assert "- App A" in md
+
+
+def test_summarize_paper_persists_biomedical_evidence_anchors(monkeypatch):
+    project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    project_root.mkdir(parents=True, exist_ok=True)
+    _write_project_files(project_root)
+
+    try:
+        from paperlab.cli.init_cmd import init_project
+
+        db_path = init_project(project_root)
+
+        now = "2026-04-10T00:00:00+00:00"
+        with sqlite3.connect(db_path) as conn:
+            cursor = conn.execute(
+                "INSERT INTO papers (paper_uid, parse_status, summary_status, enrich_status, qa_status, graph_status, created_at, updated_at) "
+                "VALUES ('p-bio', 'done', 'pending', 'pending', 'pending', 'pending', ?, ?)",
+                (now, now),
+            )
+            paper_id = cursor.lastrowid
+            conn.commit()
+
+        parsed_dir = project_root / "data" / "parsed"
+        parsed_dir.mkdir(parents=True, exist_ok=True)
+        biomed_paper = {
+            "title": "Randomized Clinical Trial of Treatment X in Hypertension Patients",
+            "abstract": "We conducted a randomized controlled trial in 120 patients with hypertension.",
+            "sections": [
+                {"name": "Methods", "text": "Patients were randomized to treatment or placebo.", "order": 1},
+            ],
+            "full_text": "Randomized controlled trial in patients with clinical outcomes.",
+        }
+        (parsed_dir / f"{paper_id}.json").write_text(
+            json.dumps(biomed_paper, ensure_ascii=False), encoding="utf-8"
+        )
+
+        biomed_summary = _sample_biomed_summary()
+        monkeypatch.setattr(
+            "paperlab.llm.summary.call_llm",
+            lambda *a, **kw: json.dumps(biomed_summary, ensure_ascii=False),
+        )
+
+        summarize_paper(project_root, paper_id)
+
+        with sqlite3.connect(db_path) as conn:
+            evidence_raw = conn.execute(
+                "SELECT evidence_json FROM summaries WHERE paper_id = ? ORDER BY id DESC LIMIT 1",
+                (paper_id,),
+            ).fetchone()[0]
+
+        assert json.loads(evidence_raw) == biomed_summary["evidence_anchors"]
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
 def test_summarize_paper_rejects_symlinked_standard_prompt_without_calling_llm(tmp_path, monkeypatch):
     from paperlab.cli.init_cmd import init_project
 
