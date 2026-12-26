@@ -171,7 +171,8 @@ def select_papers_for_qa(db_path: Path | str) -> list[int]:
         rows = conn.execute(
             """
             SELECT id FROM papers
-            WHERE qa_status IN ('pending', 'stale', 'failed')
+            WHERE record_origin = 'library'
+              AND qa_status IN ('pending', 'stale', 'failed')
               AND parse_status = 'done'
               AND EXISTS (SELECT 1 FROM paper_files pf WHERE pf.paper_id = papers.id)
             ORDER BY id

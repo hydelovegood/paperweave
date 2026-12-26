@@ -5,7 +5,11 @@ import sqlite3
 from pathlib import Path
 from uuid import uuid4
 
-from paperlab.cli.export_cmd import export_qa_cmd, export_summary_cmd
+from click.testing import CliRunner
+
+from paperlab.cli.export_cmd import export_citations_cmd, export_qa_cmd, export_summary_cmd
+from paperlab.cli.main import cli
+from paperlab.export.citations_export import export_citations
 from paperlab.export.qa_export import export_qa
 from paperlab.export.summary_export import export_summary
 
@@ -578,5 +582,191 @@ def test_export_qa_labels_biomedical_types():
         assert "方法学审查" in content
         assert "临床适用性" in content
         assert "面试深入" in content
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
+# --- Citations export tests ---
+
+def test_export_citations_renders_grouped_sorted_citations_with_links():
+    project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    project_root.mkdir(parents=True, exist_ok=True)
+    _write_project_files(project_root)
+
+    try:
+        from paperlab.cli.init_cmd import init_project
+        db_path = init_project(project_root)
+
+        now = "2026-04-10T00:00:00+00:00"
+        with sqlite3.connect(db_path) as conn:
+            cited_1 = conn.execute(
+                "INSERT INTO papers (paper_uid, canonical_title, year, doi, record_origin, parse_status, created_at, updated_at) "
+                "VALUES ('cited-1', 'Foundational Study', 2022, '10.1000/foundational', 'library', 'done', ?, ?)",
+                (now, now),
+            ).lastrowid
+            citing_old = conn.execute(
+                "INSERT INTO papers (paper_uid, canonical_title, year, venue, doi, record_origin, parse_status, created_at, updated_at) "
+                "VALUES ('citing-old', 'Earlier Follow-up', 2024, 'ICML', '10.1000/old', 'citation_stub', 'skipped', ?, ?)",
+                (now, now),
+            ).lastrowid
+            citing_new = conn.execute(
+                "INSERT INTO papers (paper_uid, canonical_title, year, journal, doi, record_origin, parse_status, created_at, updated_at) "
+                "VALUES ('citing-new', 'Latest Follow-up', 2025, 'Nature Medicine', '10.1000/new', 'citation_stub', 'skipped', ?, ?)",
+                (now, now),
+            ).lastrowid
+            conn.execute(
+                "INSERT INTO citation_edges (citing_paper_id, cited_paper_id, edge_source, edge_type, confidence, created_at) "
+                "VALUES (?, ?, 'openalex', 'cites', 1.0, ?)",
+                (citing_old, cited_1, now),
+            )
+            conn.execute(
+                "INSERT INTO citation_edges (citing_paper_id, cited_paper_id, edge_source, edge_type, confidence, created_at) "
+                "VALUES (?, ?, 'pubmed', 'cites', 1.0, ?)",
+                (citing_new, cited_1, now),
+            )
+            conn.execute(
+                "INSERT INTO external_links (paper_id, link_type, url, source, is_open_access, is_downloaded, checked_at) "
+                "VALUES (?, 'oa_pdf', 'https://example.org/latest.pdf', 'citation_tracking', 1, 0, ?)",
+                (citing_new, now),
+            )
+            conn.execute(
+                "INSERT INTO external_links (paper_id, link_type, url, source, is_open_access, is_downloaded, checked_at) "
+                "VALUES (?, 'landing_page', 'https://doi.org/10.1000/old', 'citation_tracking', 0, 0, ?)",
+                (citing_old, now),
+            )
+            conn.commit()
+
+        output_path = project_root / "data" / "exports" / "citations.md"
+        count = export_citations(db_path, output_path)
+
+        assert count == 1
+        content = output_path.read_text(encoding="utf-8")
+        assert "# Foundational Study" in content
+        assert "Latest Follow-up" in content
+        assert "Earlier Follow-up" in content
+        # Sorted by year descending (2025 before 2024)
+        assert content.index("Latest Follow-up") < content.index("Earlier Follow-up")
+        assert "Nature Medicine" in content
+        assert "ICML" in content
+        assert "pubmed" in content
+        assert "openalex" in content
+        assert "| OA |" in content
+        assert "| Non-OA |" in content
+        assert "https://example.org/latest.pdf" in content
+        assert "https://doi.org/10.1000/old" in content
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_export_citations_empty_writes_blank_and_returns_zero():
+    project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    project_root.mkdir(parents=True, exist_ok=True)
+    _write_project_files(project_root)
+
+    try:
+        from paperlab.cli.init_cmd import init_project
+        db_path = init_project(project_root)
+
+        output_path = project_root / "data" / "exports" / "citations.md"
+        count = export_citations(db_path, output_path)
+
+        assert count == 0
+        assert output_path.exists()
+        assert output_path.read_text(encoding="utf-8") == ""
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_export_citations_uses_single_connection_and_is_read_only(monkeypatch):
+    project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    project_root.mkdir(parents=True, exist_ok=True)
+    _write_project_files(project_root)
+
+    connect_calls = {"count": 0}
+    real_connect = sqlite3.connect
+
+    def counting_connect(*args, **kwargs):
+        connect_calls["count"] += 1
+        return real_connect(*args, **kwargs)
+
+    try:
+        from paperlab.cli.init_cmd import init_project
+        db_path = init_project(project_root)
+
+        now = "2026-04-10T00:00:00+00:00"
+        with sqlite3.connect(db_path) as conn:
+            cited_id = conn.execute(
+                "INSERT INTO papers (paper_uid, canonical_title, record_origin, parse_status, created_at, updated_at) "
+                "VALUES ('c-cited', 'Seed Paper', 'library', 'done', ?, ?)",
+                (now, now),
+            ).lastrowid
+            citing_id = conn.execute(
+                "INSERT INTO papers (paper_uid, canonical_title, year, record_origin, parse_status, created_at, updated_at) "
+                "VALUES ('c-citing', 'Citing Work', 2025, 'citation_stub', 'skipped', ?, ?)",
+                (now, now),
+            ).lastrowid
+            conn.execute(
+                "INSERT INTO citation_edges (citing_paper_id, cited_paper_id, edge_source, edge_type, confidence, created_at) "
+                "VALUES (?, ?, 'openalex', 'cites', 1.0, ?)",
+                (citing_id, cited_id, now),
+            )
+            conn.commit()
+            before_papers = conn.execute("SELECT COUNT(*) FROM papers").fetchone()[0]
+            before_edges = conn.execute("SELECT COUNT(*) FROM citation_edges").fetchone()[0]
+
+        monkeypatch.setattr("paperlab.storage.db.sqlite3.connect", counting_connect)
+        output_path = project_root / "data" / "exports" / "citations.md"
+        count = export_citations(db_path, output_path)
+
+        assert count == 1
+        assert connect_calls["count"] == 1
+
+        with real_connect(db_path) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM papers").fetchone()[0] == before_papers
+            assert conn.execute("SELECT COUNT(*) FROM citation_edges").fetchone()[0] == before_edges
+    finally:
+        shutil.rmtree(project_root, ignore_errors=True)
+
+
+def test_export_citations_cmd_works_without_citations_file_in_config_and_via_cli():
+    project_root = Path(__file__).resolve().parent / ".tmp" / str(uuid4())
+    project_root.mkdir(parents=True, exist_ok=True)
+    # _write_project_files intentionally omits export.citations_file
+    _write_project_files(project_root)
+
+    try:
+        from paperlab.cli.init_cmd import init_project
+        db_path = init_project(project_root)
+
+        now = "2026-04-10T00:00:00+00:00"
+        with sqlite3.connect(db_path) as conn:
+            cited_id = conn.execute(
+                "INSERT INTO papers (paper_uid, canonical_title, record_origin, parse_status, created_at, updated_at) "
+                "VALUES ('legacy-cited', 'Legacy Seed', 'library', 'done', ?, ?)",
+                (now, now),
+            ).lastrowid
+            citing_id = conn.execute(
+                "INSERT INTO papers (paper_uid, canonical_title, year, record_origin, parse_status, created_at, updated_at) "
+                "VALUES ('legacy-citing', 'Legacy Citing', 2025, 'citation_stub', 'skipped', ?, ?)",
+                (now, now),
+            ).lastrowid
+            conn.execute(
+                "INSERT INTO citation_edges (citing_paper_id, cited_paper_id, edge_source, edge_type, confidence, created_at) "
+                "VALUES (?, ?, 'openalex', 'cites', 1.0, ?)",
+                (citing_id, cited_id, now),
+            )
+            conn.commit()
+
+        # Also verify prompts are not required
+        (project_root / "configs" / "prompts" / "summary_system_v1.txt").unlink()
+
+        assert export_citations_cmd(project_root) == 1
+        default_output = project_root / "data" / "exports" / "citations.md"
+        assert default_output.exists()
+        assert "Legacy Citing" in default_output.read_text(encoding="utf-8")
+
+        runner = CliRunner()
+        result = runner.invoke(cli, ["export", "citations", str(project_root)])
+        assert result.exit_code == 0
     finally:
         shutil.rmtree(project_root, ignore_errors=True)

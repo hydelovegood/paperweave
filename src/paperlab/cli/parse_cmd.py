@@ -256,6 +256,7 @@ def _prepare_parse_batch(
                 SELECT DISTINCT p.id
                 FROM papers p
                 JOIN paper_files pf ON pf.paper_id = p.id
+                WHERE p.record_origin = 'library'
                 ORDER BY p.id
                 """
             ).fetchall()
@@ -266,7 +267,8 @@ def _prepare_parse_batch(
                 SELECT DISTINCT p.id
                 FROM papers p
                 JOIN paper_files pf ON pf.paper_id = p.id
-                WHERE p.parse_status IN ('pending', 'stale', 'failed')
+                WHERE p.record_origin = 'library'
+                  AND p.parse_status IN ('pending', 'stale', 'failed')
                 ORDER BY p.id
                 """
             ).fetchall()
@@ -345,7 +347,8 @@ def select_papers_for_parse(db_path: Path | str) -> list[int]:
             SELECT DISTINCT p.id
             FROM papers p
             JOIN paper_files pf ON pf.paper_id = p.id
-            WHERE p.parse_status IN ('pending', 'stale', 'failed')
+            WHERE p.record_origin = 'library'
+              AND p.parse_status IN ('pending', 'stale', 'failed')
             ORDER BY p.id
             """
         ).fetchall()

@@ -106,7 +106,8 @@ def select_papers_for_citations(db_path: Path | str) -> list[int]:
         rows = conn.execute(
             """
             SELECT id FROM papers
-            WHERE citation_status IN ('pending', 'stale', 'failed')
+            WHERE record_origin = 'library'
+              AND citation_status IN ('pending', 'stale', 'failed')
               AND parse_status = 'done'
               AND EXISTS (SELECT 1 FROM paper_files pf WHERE pf.paper_id = papers.id)
             ORDER BY id
@@ -323,16 +324,17 @@ def _upsert_paper_stub(db_path: Path, citing: dict) -> int:
         cursor = conn.execute(
             """
             INSERT INTO papers (
-                paper_uid, canonical_title, year, doi, arxiv_id, openalex_id, s2_paper_id,
-                pmid, pmcid, publication_type, journal,
+                paper_uid, canonical_title, year, venue, doi, arxiv_id, openalex_id, s2_paper_id,
+                pmid, pmcid, publication_type, journal, record_origin,
                 parse_status, enrich_status, summary_status, qa_status, graph_status, citation_status,
                 created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'skipped', 'skipped', 'skipped', 'skipped', 'skipped', 'skipped', ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'citation_stub', 'skipped', 'skipped', 'skipped', 'skipped', 'skipped', 'skipped', ?, ?)
             """,
             (
                 f"paper-{uuid4()}",
                 title,
                 year,
+                citing.get("venue"),
                 doi,
                 citing.get("arxiv_id"),
                 openalex_id,

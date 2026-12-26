@@ -52,6 +52,12 @@ def test_export_qa_help():
     assert result.exit_code == 0
 
 
+def test_export_citations_help():
+    runner = CliRunner()
+    result = runner.invoke(cli, ["export", "citations", "--help"])
+    assert result.exit_code == 0
+
+
 def test_doctor_help():
     runner = CliRunner()
     result = runner.invoke(cli, ["doctor", "--help"])

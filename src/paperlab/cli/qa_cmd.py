@@ -95,7 +95,8 @@ def _select_all_parsed(db_path: Path) -> list[int]:
         rows = conn.execute(
             """
             SELECT id FROM papers
-            WHERE parse_status = 'done'
+            WHERE record_origin = 'library'
+              AND parse_status = 'done'
               AND EXISTS (SELECT 1 FROM paper_files pf WHERE pf.paper_id = papers.id)
             ORDER BY id
             """

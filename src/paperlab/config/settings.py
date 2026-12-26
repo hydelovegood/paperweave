@@ -60,6 +60,7 @@ class CitationSettings:
 class ExportSettings:
     summary_file: Path
     qa_file: Path
+    citations_file: Path = Path("data/exports/citations.md")
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,6 +145,9 @@ def load_settings(
         export=ExportSettings(
             summary_file=_as_path(export_config.get("summary_file") or "data/exports/summary.md"),
             qa_file=_as_path(export_config.get("qa_file") or "data/exports/QA.md"),
+            citations_file=_as_path(
+                export_config.get("citations_file") or "data/exports/citations.md"
+            ),
         ),
         secrets=SecretSettings(
             deepxiv_token=merged_env.get("DEEPXIV_TOKEN", ""),

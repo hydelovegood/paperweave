@@ -4,6 +4,7 @@ import logging
 from pathlib import Path
 
 from paperlab.config import load_settings
+from paperlab.export.citations_export import export_citations
 from paperlab.export.qa_export import export_qa
 from paperlab.export.summary_export import export_summary
 
@@ -29,4 +30,15 @@ def export_qa_cmd(project_root: Path | str) -> int:
 
     count = export_qa(db_path, output_path)
     log.info("Exported %d paper(s) QA to %s", count, output_path)
+    return count
+
+
+def export_citations_cmd(project_root: Path | str) -> int:
+    root = Path(project_root).expanduser().resolve()
+    settings = load_settings(root, require_prompts=False)
+    db_path = (root / settings.database.path).resolve()
+    output_path = root / settings.export.citations_file
+
+    count = export_citations(db_path, output_path)
+    log.info("Exported citations for %d paper(s) to %s", count, output_path)
     return count
