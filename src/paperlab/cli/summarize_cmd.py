@@ -79,7 +79,10 @@ def _try_summarize(
     trust_project_llm_url: bool = False,
 ) -> int | None:
     try:
-        summarize_paper(root, pid, trust_project_llm_url=trust_project_llm_url)
+        if trust_project_llm_url:
+            summarize_paper(root, pid, trust_project_llm_url=True)
+        else:
+            summarize_paper(root, pid)
         log.info("Summarized paper %d", pid)
         return pid
     except _WORKER_ERRORS as exc:
@@ -103,6 +106,11 @@ def _mark_pending(db_path: Path, paper_ids: list[int]) -> None:
 def _select_all_parsed(db_path: Path) -> list[int]:
     with db_connection(db_path) as conn:
         rows = conn.execute(
-            "SELECT id FROM papers WHERE parse_status = 'done' ORDER BY id"
+            """
+            SELECT id FROM papers
+            WHERE parse_status = 'done'
+              AND EXISTS (SELECT 1 FROM paper_files pf WHERE pf.paper_id = papers.id)
+            ORDER BY id
+            """
         ).fetchall()
     return [row[0] for row in rows]

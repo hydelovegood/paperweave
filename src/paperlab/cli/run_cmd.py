@@ -31,22 +31,24 @@ def run_path(
     force: bool = False,
     fail_fast: bool = False,
     concurrency: int = 1,
+    force_pubmed_arxiv: bool = False,
     trust_project_llm_url: bool = False,
 ) -> RunResult:
     load_settings(project_root, trust_project_llm_url=trust_project_llm_url)
-    process_all = all_ or force
     ingest_result = ingest_path(project_root, target, recursive=recursive)
     parse_result = parse_path(
         project_root,
-        changed=not process_all,
-        all_=process_all,
+        changed=not all_,
+        all_=all_,
         force=force,
         fail_fast=fail_fast,
+        concurrency=concurrency,
+        force_pubmed_arxiv=force_pubmed_arxiv,
     )
     summarized = summarize_path(
         project_root,
-        changed=not process_all,
-        all_=process_all,
+        changed=not all_,
+        all_=all_,
         force=force,
         fail_fast=fail_fast,
         concurrency=concurrency,
@@ -54,8 +56,8 @@ def run_path(
     )
     qa_completed = qa_path(
         project_root,
-        changed=not process_all,
-        all_=process_all,
+        changed=not all_,
+        all_=all_,
         force=force,
         fail_fast=fail_fast,
         concurrency=concurrency,
